@@ -881,6 +881,175 @@ def apply_subject_metadata_consistency_validation(item_packages, validation_repo
     return updated
 
 
+def extract_wire_id_number(subject):
+    """
+    Extract ID# number from wire subject.
+
+    Example:
+    #10/2 CoilPAK, A+N, 120V, BLACK+WHITE, ID#0 -> 0
+    """
+    import re
+
+    text = subject or ""
+    match = re.search(r"\bID#\s*(\d+)\b", text, flags=re.IGNORECASE)
+
+    if not match:
+        return None
+
+    return int(match.group(1))
+
+
+def normalize_wire_subject_base(subject):
+    """
+    Remove trailing/embedded ID# number from Subject so that same wire family can be grouped.
+
+    Example:
+    #10/2 CoilPAK, A+N, 120V, BLACK+WHITE, ID#0
+    ->
+    #10/2 CoilPAK, A+N, 120V, BLACK+WHITE
+    """
+    import re
+
+    text = (subject or "").strip()
+    text = re.sub(r"\s*,?\s*ID#\s*\d+\b", "", text, flags=re.IGNORECASE)
+    text = " ".join(text.split())
+    return text
+
+
+def apply_wire_id_sequence_validation(item_packages, validation_report):
+    """
+    Independent validation layer:
+    For CATEGORY = WIRE rows whose Subject contains ID#<number>,
+    validate that ID numbers are continuous per package + wire subject family.
+
+    Rules:
+    - If one item exists, expected sequence is [0]
+    - If many exist, expected sequence is [0,1,2,...]
+    - No missing IDs
+    - No duplicate IDs
+    - WIRE rows without ID# are ignored
+    """
+    package_by_key = {
+        p.get("package_key"): p
+        for p in item_packages
+    }
+
+    updated = []
+
+    for v in validation_report:
+        package = package_by_key.get(v.get("package_key"))
+
+        if not package:
+            updated.append(v)
+            continue
+
+        family_map = {}
+
+        for m in package.get("markups", []):
+            category = (m.get("category") or "").upper().strip()
+            subject = m.get("subject") or ""
+
+            if category != "WIRE":
+                continue
+
+            wire_id = extract_wire_id_number(subject)
+
+            if wire_id is None:
+                continue
+
+            family_base = normalize_wire_subject_base(subject)
+
+            if family_base not in family_map:
+                family_map[family_base] = []
+
+            family_map[family_base].append({
+                "markup_index": m.get("markup_index"),
+                "role": m.get("role"),
+                "category": m.get("category"),
+                "subject": subject,
+                "wire_id": wire_id,
+                "from": m.get("from"),
+                "to": m.get("to"),
+                "circuit_number_raw": m.get("circuit_number_raw"),
+                "circuit_groups": m.get("circuit_groups") or [],
+                "layer": m.get("layer"),
+            })
+
+        family_results = []
+        all_issues = []
+
+        for family_base, rows in family_map.items():
+            actual_ids = [r["wire_id"] for r in rows]
+            sorted_actual_ids = sorted(actual_ids)
+
+            max_id = max(sorted_actual_ids) if sorted_actual_ids else -1
+            expected_ids = list(range(0, max_id + 1)) if max_id >= 0 else []
+
+            duplicate_ids = sorted([
+                x for x in set(actual_ids)
+                if actual_ids.count(x) > 1
+            ])
+
+            missing_ids = [
+                x for x in expected_ids
+                if x not in actual_ids
+            ]
+
+            starts_at_zero = 0 in actual_ids if actual_ids else False
+
+            issues = []
+
+            if not starts_at_zero:
+                issues.append("Wire ID sequence must start at ID#0")
+
+            if duplicate_ids:
+                issues.append(
+                    "Duplicate wire ID number(s): " + ", ".join(f"ID#{x}" for x in duplicate_ids)
+                )
+
+            if missing_ids:
+                issues.append(
+                    "Missing wire ID number(s): " + ", ".join(f"ID#{x}" for x in missing_ids)
+                )
+
+            if issues:
+                status = "needs_review"
+            else:
+                status = "verified"
+
+            for issue in issues:
+                all_issues.append(f"{family_base}: {issue}")
+
+            family_results.append({
+                "wire_family": family_base,
+                "status": status,
+                "actual_ids": sorted_actual_ids,
+                "expected_ids": expected_ids,
+                "missing_ids": missing_ids,
+                "duplicate_ids": duplicate_ids,
+                "affected_markups": rows,
+                "issues": issues,
+            })
+
+        if all_issues:
+            status = "needs_review"
+        elif family_results:
+            status = "verified"
+        else:
+            status = "not_applicable"
+
+        v = dict(v)
+        v["wire_id_sequence_consistency"] = {
+            "status": status,
+            "issues": all_issues,
+            "family_results": family_results,
+        }
+
+        updated.append(v)
+
+    return updated
+
+
 def process_xml_project(xml_file_path, project_id, output_root="app/storage/projects"):
     project_dir = Path(output_root) / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -892,6 +1061,7 @@ def process_xml_project(xml_file_path, project_id, output_root="app/storage/proj
     validation_report = apply_pull_box_node_validation(item_packages, validation_report)
     validation_report = apply_item_id_consistency_validation(item_packages, validation_report)
     validation_report = apply_subject_metadata_consistency_validation(item_packages, validation_report)
+    validation_report = apply_wire_id_sequence_validation(item_packages, validation_report)
 
     summary = build_summary(enriched_markups, source_index, item_packages, validation_report)
 
@@ -912,6 +1082,7 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
     package_type_counts = {}
     item_id_consistency_counts = {}
     subject_metadata_consistency_counts = {}
+    wire_id_sequence_consistency_counts = {}
     role_counts = {}
     category_counts = {}
 
@@ -924,6 +1095,9 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
 
         subject_status = (v.get("subject_metadata_consistency") or {}).get("status", "not_checked")
         subject_metadata_consistency_counts[subject_status] = subject_metadata_consistency_counts.get(subject_status, 0) + 1
+
+        wire_id_status = (v.get("wire_id_sequence_consistency") or {}).get("status", "not_checked")
+        wire_id_sequence_consistency_counts[wire_id_status] = wire_id_sequence_consistency_counts.get(wire_id_status, 0) + 1
 
     for m in enriched_markups:
         role = role_from_markup(m)
@@ -940,6 +1114,7 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
         "package_type_counts": package_type_counts,
         "item_id_consistency_counts": item_id_consistency_counts,
         "subject_metadata_consistency_counts": subject_metadata_consistency_counts,
+        "wire_id_sequence_consistency_counts": wire_id_sequence_consistency_counts,
         "role_counts": role_counts,
         "category_counts": category_counts,
         "top_sources": source_index[:10],
