@@ -326,6 +326,269 @@ def validate_package(package):
     }
 
 
+def clean_real_value(value):
+    text = (value or "").strip()
+    if not text or text.upper() == "NONE":
+        return ""
+    return text
+
+
+def apply_item_id_consistency_validation(item_packages, validation_report):
+    """
+    Independent validation layer:
+    For the same package key / ITEM-ID group, FROM should be consistent.
+    TO should also be consistent when real TO values are present.
+
+    Important:
+    TO = NONE / empty is ignored for TO consistency because wire/callout rows often have TO=NONE.
+    Example valid TO set:
+      01PB01, NONE, NONE -> consistent because only one real TO exists.
+
+    Example invalid TO set:
+      01PB01, 01PB02, NONE -> inconsistent because two real TO values exist.
+    """
+    package_by_key = {
+        p.get("package_key"): p
+        for p in item_packages
+    }
+
+    updated = []
+
+    for v in validation_report:
+        package_key = v.get("package_key")
+        package = package_by_key.get(package_key)
+
+        if not package:
+            updated.append(v)
+            continue
+
+        raw_from_values = []
+        real_from_values = []
+        raw_to_values = []
+        real_to_values = []
+
+        affected_markups = []
+
+        for m in package.get("markups", []):
+            from_value = (m.get("from") or "").strip()
+            to_value = (m.get("to") or "").strip()
+
+            raw_from_values.append(from_value)
+            raw_to_values.append(to_value)
+
+            clean_from = clean_real_value(from_value)
+            clean_to = clean_real_value(to_value)
+
+            if clean_from:
+                real_from_values.append(clean_from)
+
+            if clean_to:
+                real_to_values.append(clean_to)
+
+            affected_markups.append({
+                "markup_index": m.get("markup_index"),
+                "role": m.get("role"),
+                "subject": m.get("subject"),
+                "category": m.get("category"),
+                "from": from_value,
+                "to": to_value,
+                "circuit_number_raw": m.get("circuit_number_raw"),
+                "circuit_groups": m.get("circuit_groups") or [],
+                "layer": m.get("layer"),
+            })
+
+        raw_from_values = unique_preserve_order(raw_from_values)
+        real_from_values = unique_preserve_order(real_from_values)
+        raw_to_values = unique_preserve_order(raw_to_values)
+        real_to_values = unique_preserve_order(real_to_values)
+
+        from_consistent = len(real_from_values) <= 1
+        to_consistent = len(real_to_values) <= 1
+
+        consistency_issues = []
+
+        if not from_consistent:
+            consistency_issues.append("Same ITEM-ID package has multiple real FROM values")
+
+        if not to_consistent:
+            consistency_issues.append("Same ITEM-ID package has multiple real TO values")
+
+        if consistency_issues:
+            consistency_status = "needs_review"
+        else:
+            consistency_status = "verified"
+
+        v = dict(v)
+        v["item_id_consistency"] = {
+            "status": consistency_status,
+            "from_consistent": from_consistent,
+            "to_consistent": to_consistent,
+            "raw_from_values": raw_from_values,
+            "real_from_values": real_from_values,
+            "raw_to_values": raw_to_values,
+            "real_to_values": real_to_values,
+            "issues": consistency_issues,
+            "affected_markups": affected_markups,
+        }
+
+        updated.append(v)
+
+    return updated
+
+
+def apply_pull_box_node_validation(item_packages, validation_report):
+    """
+    Pull boxes are node/junction items.
+
+    They should not be validated only inside their own ITEM-ID package.
+    Instead, a pull box is verified by checking whether any conduit package
+    from the same source has TO value equal to the pull box ITEM-ID.
+
+    Strict exact circuit-group matching is preserved:
+    43N + 45N does NOT match (43,45)N.
+    """
+    validations_by_key = {
+        v.get("package_key"): v
+        for v in validation_report
+    }
+
+    conduit_validations = [
+        v for v in validation_report
+        if v.get("package_type") in ["conduit_package", "conduit_only"]
+    ]
+
+    updated = []
+
+    for v in validation_report:
+        if v.get("package_type") != "box_package":
+            updated.append(v)
+            continue
+
+        source = v.get("source")
+        pull_box_item_id = v.get("item_id")
+        pull_box_circuits = v.get("box_circuits") or []
+
+        connected_conduits = []
+
+        for conduit in conduit_validations:
+            if conduit.get("source") != source:
+                continue
+
+            to_values = conduit.get("to_values") or []
+
+            if pull_box_item_id in to_values:
+                connected_conduits.append({
+                    "package_key": conduit.get("package_key"),
+                    "item_id": conduit.get("item_id"),
+                    "conduit_subjects": conduit.get("conduit_subjects") or [],
+                    "conduit_circuits": conduit.get("conduit_circuits") or [],
+                    "status": conduit.get("status"),
+                })
+
+        connected_conduit_circuits = []
+        for conduit in connected_conduits:
+            for circuit in conduit.get("conduit_circuits") or []:
+                connected_conduit_circuits.append(circuit)
+
+        connected_conduit_circuits = unique_preserve_order(connected_conduit_circuits)
+
+        missing_from_connected_conduits = [
+            c for c in pull_box_circuits
+            if c not in connected_conduit_circuits
+        ]
+
+        extra_from_connected_conduits = [
+            c for c in connected_conduit_circuits
+            if c not in pull_box_circuits
+        ]
+
+        v = dict(v)
+        v["connected_conduits"] = connected_conduits
+        v["connected_conduit_circuits"] = connected_conduit_circuits
+        v["missing_from_connected_conduits"] = missing_from_connected_conduits
+        v["extra_from_connected_conduits"] = extra_from_connected_conduits
+
+        if not pull_box_circuits:
+            v["status"] = "box_package"
+            v["confidence"] = "medium"
+            v["issues"] = ["Pull box has no circuit groups"]
+            v["missing_from_related"] = []
+            v["extra_in_related"] = []
+
+        elif not connected_conduits:
+            v["status"] = "unlinked_pull_box_needs_review"
+            v["confidence"] = "low"
+            v["issues"] = [
+                "No connected conduit found with same source and TO equal to this pull box ITEM-ID"
+            ]
+            v["missing_from_related"] = pull_box_circuits
+            v["extra_in_related"] = []
+
+        elif missing_from_connected_conduits:
+            v["status"] = "needs_review_pull_box"
+            v["confidence"] = "low"
+            v["issues"] = [
+                "Pull box circuit groups are not fully covered by connected conduit packages"
+            ]
+            v["missing_from_related"] = missing_from_connected_conduits
+            v["extra_in_related"] = extra_from_connected_conduits
+
+        else:
+            v["status"] = "verified_pull_box"
+            v["confidence"] = "high"
+            v["issues"] = [
+                "Pull box circuit groups are covered by connected conduit package(s)"
+            ]
+
+            # For verified pull boxes, do not show pull-box circuits as generic extras.
+            v["missing_from_related"] = []
+            v["extra_in_related"] = []
+
+        updated.append(v)
+
+    return updated
+
+
+def is_bad_item_id(value):
+    text = (value or "").strip()
+    return text == "" or text.upper() == "NONE"
+
+
+def check_item_id_quality(xml_file_path):
+    """
+    Lightweight preflight check before full project processing.
+    Flags markups where ITEM-ID is empty or NONE/None/none.
+    """
+    markups = parse_markup_xml(str(xml_file_path))
+
+    bad_items = []
+
+    for m in markups:
+        item_id = m.get("item_id") or ""
+
+        if is_bad_item_id(item_id):
+            bad_items.append({
+                "markup_index": m.get("markup_index"),
+                "subject": m.get("subject"),
+                "item_id": item_id,
+                "from": m.get("from"),
+                "to": m.get("to"),
+                "category": m.get("category"),
+                "circuit_number_raw": m.get("circuit_number_raw"),
+                "layer": m.get("layer"),
+                "measurement_value": m.get("measurement_value"),
+                "measurement_unit": m.get("measurement_unit"),
+                "color": m.get("color"),
+            })
+
+    return {
+        "total_markups": len(markups),
+        "bad_item_id_count": len(bad_items),
+        "has_bad_item_ids": len(bad_items) > 0,
+        "bad_item_id_items": bad_items,
+    }
+
+
 def process_xml_project(xml_file_path, project_id, output_root="app/storage/projects"):
     project_dir = Path(output_root) / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -334,6 +597,8 @@ def process_xml_project(xml_file_path, project_id, output_root="app/storage/proj
     source_index = build_source_index(enriched_markups)
     item_packages = build_item_packages(enriched_markups)
     validation_report = [validate_package(p) for p in item_packages]
+    validation_report = apply_pull_box_node_validation(item_packages, validation_report)
+    validation_report = apply_item_id_consistency_validation(item_packages, validation_report)
 
     summary = build_summary(enriched_markups, source_index, item_packages, validation_report)
 
@@ -352,12 +617,16 @@ def process_xml_project(xml_file_path, project_id, output_root="app/storage/proj
 def build_summary(enriched_markups, source_index, item_packages, validation_report):
     status_counts = {}
     package_type_counts = {}
+    item_id_consistency_counts = {}
     role_counts = {}
     category_counts = {}
 
     for v in validation_report:
         status_counts[v["status"]] = status_counts.get(v["status"], 0) + 1
         package_type_counts[v["package_type"]] = package_type_counts.get(v["package_type"], 0) + 1
+
+        consistency_status = (v.get("item_id_consistency") or {}).get("status", "not_checked")
+        item_id_consistency_counts[consistency_status] = item_id_consistency_counts.get(consistency_status, 0) + 1
 
     for m in enriched_markups:
         role = role_from_markup(m)
@@ -372,6 +641,7 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
         "total_packages": len(item_packages),
         "status_counts": status_counts,
         "package_type_counts": package_type_counts,
+        "item_id_consistency_counts": item_id_consistency_counts,
         "role_counts": role_counts,
         "category_counts": category_counts,
         "top_sources": source_index[:10],
