@@ -3,10 +3,10 @@ import uuid
 from pathlib import Path
 from urllib.parse import unquote
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Form
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.services.xml_processing_service import process_xml_project, load_project_file
+from app.services.xml_processing_service import process_xml_project, load_project_file, check_item_id_quality
 
 
 UPLOAD_DIR = Path("uploads")
@@ -38,7 +38,10 @@ def root():
 
 
 @app.post("/api/projects/upload")
-async def upload_project(file: UploadFile = File(...)):
+async def upload_project(
+    file: UploadFile = File(...),
+    force: bool = Form(False),
+):
     if not file.filename.lower().endswith(".xml"):
         raise HTTPException(status_code=400, detail="Only XML files are supported right now")
 
@@ -49,11 +52,22 @@ async def upload_project(file: UploadFile = File(...)):
         shutil.copyfileobj(file.file, buffer)
 
     try:
+        preflight = check_item_id_quality(saved_path)
+
+        if preflight["has_bad_item_ids"] and not force:
+            return {
+                "requires_confirmation": True,
+                "message": "Some markups have empty or NONE ITEM-ID values. Please review before continuing.",
+                "preflight": preflight,
+            }
+
         result = process_xml_project(saved_path, project_id)
+        result["requires_confirmation"] = False
+        result["preflight"] = preflight
+        return result
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to process XML: {str(e)}")
-
-    return result
 
 
 @app.get("/api/projects/{project_id}/summary")

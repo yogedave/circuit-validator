@@ -22,8 +22,21 @@ type Summary = {
   total_packages: number;
   status_counts: Record<string, number>;
   package_type_counts: Record<string, number>;
+  item_id_consistency_counts?: Record<string, number>;
   role_counts: Record<string, number>;
   category_counts: Record<string, number>;
+};
+
+type ItemIdConsistency = {
+  status: string;
+  from_consistent: boolean;
+  to_consistent: boolean;
+  raw_from_values: string[];
+  real_from_values: string[];
+  raw_to_values: string[];
+  real_to_values: string[];
+  issues: string[];
+  affected_markups: Markup[];
 };
 
 type PackageValidation = {
@@ -46,6 +59,7 @@ type PackageValidation = {
   conduit_subjects: string[];
   wire_callout_subjects: string[];
   box_subjects: string[];
+  item_id_consistency?: ItemIdConsistency;
 };
 
 type Markup = {
@@ -74,9 +88,33 @@ type PackageDetail = {
   };
 };
 
+type BadItemIdItem = {
+  markup_index: number;
+  subject: string;
+  item_id: string;
+  from: string;
+  to: string;
+  category: string;
+  circuit_number_raw: string;
+  layer: string;
+  measurement_value: string;
+  measurement_unit: string;
+  color: string;
+};
+
+type PreflightResult = {
+  total_markups: number;
+  bad_item_id_count: number;
+  has_bad_item_ids: boolean;
+  bad_item_id_items: BadItemIdItem[];
+};
+
 type UploadResponse = {
-  project_id: string;
-  summary: Summary;
+  project_id?: string;
+  summary?: Summary;
+  requires_confirmation?: boolean;
+  message?: string;
+  preflight?: PreflightResult;
 };
 
 function StatusBadge({ status }: { status: string }) {
@@ -85,6 +123,9 @@ function StatusBadge({ status }: { status: string }) {
     needs_review: "bg-red-100 text-red-800",
     partially_verified_xml: "bg-yellow-100 text-yellow-800",
     box_package: "bg-blue-100 text-blue-800",
+    verified_pull_box: "bg-green-100 text-green-800",
+    needs_review_pull_box: "bg-red-100 text-red-800",
+    unlinked_pull_box_needs_review: "bg-red-100 text-red-800",
     wire_callout_package: "bg-blue-100 text-blue-800",
     mc_cable_package: "bg-blue-100 text-blue-800",
   };
@@ -181,6 +222,7 @@ export default function Home() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [preflightWarning, setPreflightWarning] = useState<PreflightResult | null>(null);
 
   const needsReview = useMemo(
     () => allPackages.filter((p) => p.status === "needs_review"),
@@ -192,12 +234,21 @@ export default function Home() {
     [allPackages]
   );
 
+  const itemIdConsistencyIssues = useMemo(
+    () =>
+      allPackages.filter(
+        (p) => p.item_id_consistency?.status === "needs_review"
+      ),
+    [allPackages]
+  );
+
   const cleanPackages = useMemo(
     () =>
       allPackages.filter(
         (p) =>
           p.status !== "needs_review" &&
-          p.status !== "partially_verified_xml"
+          p.status !== "partially_verified_xml" &&
+          p.item_id_consistency?.status !== "needs_review"
       ),
     [allPackages]
   );
@@ -279,6 +330,12 @@ export default function Home() {
       Missing: (p.missing_from_related || []).join(" | "),
       Extra: (p.extra_in_related || []).join(" | "),
       Issues: (p.issues || []).join(" | "),
+      "ITEM-ID Consistency Status": p.item_id_consistency?.status || "",
+      "ITEM-ID FROM Consistent": p.item_id_consistency?.from_consistent ? "Yes" : "No",
+      "ITEM-ID TO Consistent": p.item_id_consistency?.to_consistent ? "Yes" : "No",
+      "ITEM-ID FROM Values": (p.item_id_consistency?.real_from_values || []).join(" | "),
+      "ITEM-ID Real TO Values": (p.item_id_consistency?.real_to_values || []).join(" | "),
+      "ITEM-ID Consistency Issues": (p.item_id_consistency?.issues || []).join(" | "),
     });
 
     const workbook = XLSX.utils.book_new();
@@ -352,7 +409,7 @@ export default function Home() {
     XLSX.writeFile(workbook, fileName);
   }
 
-  async function handleUpload() {
+  async function handleUpload(force = false) {
     if (!file) {
       setError("Please select an XML file first.");
       return;
@@ -360,14 +417,19 @@ export default function Home() {
 
     setLoading(true);
     setError("");
-    setSummary(null);
-    setAllPackages([]);
-    setProjectId("");
-    setSelectedPackage(null);
+
+    if (!force) {
+      setSummary(null);
+      setAllPackages([]);
+      setProjectId("");
+      setSelectedPackage(null);
+      setPreflightWarning(null);
+    }
 
     try {
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("force", force ? "true" : "false");
 
       const response = await fetch(`${API_BASE_URL}/api/projects/upload`, {
         method: "POST",
@@ -381,6 +443,16 @@ export default function Home() {
 
       const data: UploadResponse = await response.json();
 
+      if (data.requires_confirmation && data.preflight) {
+        setPreflightWarning(data.preflight);
+        return;
+      }
+
+      if (!data.project_id || !data.summary) {
+        throw new Error("Upload response did not include project result.");
+      }
+
+      setPreflightWarning(null);
       setProjectId(data.project_id);
       setSummary(data.summary);
 
@@ -418,7 +490,7 @@ export default function Home() {
             />
 
             <button
-              onClick={handleUpload}
+              onClick={() => handleUpload(false)}
               disabled={loading}
               className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
             >
@@ -438,6 +510,15 @@ export default function Home() {
             </div>
           )}
         </section>
+
+        {preflightWarning && (
+          <ItemIdPreflightWarning
+            preflight={preflightWarning}
+            loading={loading}
+            onCancel={() => setPreflightWarning(null)}
+            onContinue={() => handleUpload(true)}
+          />
+        )}
 
         {summary && (
           <>
@@ -498,6 +579,11 @@ export default function Home() {
 
 )}
 
+            <ItemIdConsistencyTable
+              rows={itemIdConsistencyIssues}
+              onOpen={openPackageDetail}
+            />
+
             <PackageTable
               title="Needs Review"
               description="These packages have strict circuit-group mismatches or missing related data. Review these first."
@@ -551,6 +637,80 @@ export default function Home() {
   );
 }
 
+function ItemIdPreflightWarning({
+  preflight,
+  onContinue,
+  onCancel,
+  loading,
+}: {
+  preflight: PreflightResult;
+  onContinue: () => void;
+  onCancel: () => void;
+  loading: boolean;
+}) {
+  return (
+    <section className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-5 shadow-sm">
+      <div className="mb-4 flex flex-col justify-between gap-3 md:flex-row md:items-start">
+        <div>
+          <h2 className="text-lg font-bold text-amber-900">
+            ITEM-ID quality warning
+          </h2>
+          <p className="mt-1 text-sm text-amber-800">
+            {preflight.bad_item_id_count} out of {preflight.total_markups} markups have empty or NONE item IDs.
+            These items may not group correctly into packages.
+          </p>
+        </div>
+
+        <div className="flex gap-2">
+          <button
+            onClick={onCancel}
+            className="rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100"
+          >
+            Cancel
+          </button>
+
+          <button
+            onClick={onContinue}
+            disabled={loading}
+            className="rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800 disabled:opacity-60"
+          >
+            {loading ? "Processing..." : "Continue Anyway"}
+          </button>
+        </div>
+      </div>
+
+      <div className="max-h-96 overflow-auto rounded-lg border border-amber-200 bg-white">
+        <table className="w-full border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b bg-amber-100 uppercase tracking-wide text-amber-900">
+              <th className="p-2">Index</th>
+              <th className="p-2">Subject</th>
+              <th className="p-2">Category</th>
+              <th className="p-2">FROM</th>
+              <th className="p-2">TO</th>
+              <th className="p-2">Raw Circuit</th>
+              <th className="p-2">Layer</th>
+            </tr>
+          </thead>
+          <tbody>
+            {preflight.bad_item_id_items.map((item) => (
+              <tr key={`${item.markup_index}-${item.subject}`} className="border-b align-top">
+                <td className="p-2 font-semibold">{item.markup_index}</td>
+                <td className="p-2">{item.subject || "—"}</td>
+                <td className="p-2">{item.category || "—"}</td>
+                <td className="p-2">{item.from || "—"}</td>
+                <td className="p-2">{item.to || "—"}</td>
+                <td className="p-2 font-mono">{item.circuit_number_raw || "—"}</td>
+                <td className="p-2">{item.layer || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 function SummaryCard({
   label,
   value,
@@ -575,6 +735,85 @@ function SummaryCard({
         {value}
       </div>
     </div>
+  );
+}
+
+function ItemIdConsistencyTable({
+  rows,
+  onOpen,
+}: {
+  rows: PackageValidation[];
+  onOpen: (packageKey: string) => void;
+}) {
+  return (
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mb-4">
+        <h2 className="text-lg font-semibold">ITEM-ID Consistency Review</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          These packages reuse the same ITEM-ID but have inconsistent FROM or real TO values.
+          Empty and NONE TO values are ignored for TO consistency.
+        </p>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+          No ITEM-ID consistency issues found.
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-slate-200">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <th className="p-3">Package</th>
+                <th className="p-3">Status</th>
+                <th className="p-3">FROM Values</th>
+                <th className="p-3">Real TO Values</th>
+                <th className="p-3">Issues</th>
+                <th className="p-3">Affected Markups</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const consistency = row.item_id_consistency;
+
+                return (
+                  <tr key={row.package_key} className="border-b align-top">
+                    <td className="p-3">
+                      <button
+                        onClick={() => onOpen(row.package_key)}
+                        className="text-left font-semibold text-blue-700 hover:underline"
+                      >
+                        {row.package_key}
+                      </button>
+                      <div className="text-xs text-slate-500">
+                        Source: {row.source} | Item: {row.item_id}
+                      </div>
+                    </td>
+                    <td className="p-3">
+                      <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
+                        needs_review
+                      </span>
+                    </td>
+                    <td className="p-3">
+                      <ListText items={consistency?.real_from_values || []} />
+                    </td>
+                    <td className="p-3">
+                      <ListText items={consistency?.real_to_values || []} />
+                    </td>
+                    <td className="p-3 text-red-700">
+                      <ListText items={consistency?.issues || []} />
+                    </td>
+                    <td className="p-3">
+                      {consistency?.affected_markups?.length || 0}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -786,6 +1025,8 @@ function PackageDetailPanel({
         </div>
       </div>
 
+      <ItemIdConsistencyDetail consistency={validation.item_id_consistency} />
+
       <MarkupTable title="Conduit Markups" rows={conduitMarkups} />
       <MarkupTable title="Wire / Callout / MC Cable Markups" rows={wireMarkups} />
       <MarkupTable title="Box Markups" rows={boxMarkups} />
@@ -827,6 +1068,51 @@ function EvidenceBlock({
       </div>
       <div className={danger ? "text-sm text-red-700" : "text-sm"}>
         <ListText items={items} />
+      </div>
+    </div>
+  );
+}
+
+function ItemIdConsistencyDetail({
+  consistency,
+}: {
+  consistency?: ItemIdConsistency;
+}) {
+  if (!consistency) {
+    return null;
+  }
+
+  const hasIssue = consistency.status === "needs_review";
+
+  return (
+    <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
+      <h3 className="mb-3 font-semibold">ITEM-ID Consistency</h3>
+
+      <div className="mb-4 grid gap-4 md:grid-cols-4">
+        <EvidenceBlock
+          title="Status"
+          items={[consistency.status]}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="FROM Values"
+          items={consistency.real_from_values}
+          danger={!consistency.from_consistent}
+        />
+        <EvidenceBlock
+          title="Real TO Values"
+          items={consistency.real_to_values}
+          danger={!consistency.to_consistent}
+        />
+        <EvidenceBlock
+          title="Issues"
+          items={consistency.issues}
+          danger={hasIssue}
+        />
+      </div>
+
+      <div className="text-xs text-slate-500">
+        Note: Empty and NONE TO values are ignored for TO consistency.
       </div>
     </div>
   );
