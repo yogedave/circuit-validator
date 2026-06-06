@@ -33,6 +33,7 @@ def parse_markup_xml(xml_path: str):
             "to": "",
             "circuit_number_raw": "",
             "circuit_sizes": "",
+            "conductor_sizes": "",
             "voltage": "",
             "conduit_type": "",
             "conduit_size": "",
@@ -48,6 +49,12 @@ def parse_markup_xml(xml_path: str):
             "custom_sheet_series": "",
             "matrix_type": "",
             "added_length": "",
+            "coupling": "",
+            "connectors": "",
+            "terminators": "",
+            "detailed_length_ft": "",
+            "rounded_length": "",
+            "multiplier": "",
             "page_index": "",
             "color": "",
         }
@@ -72,6 +79,8 @@ def parse_markup_xml(xml_path: str):
                 item["circuit_number_raw"] = text
             elif tag == "CIRCUIT_SIZES":
                 item["circuit_sizes"] = text
+            elif tag == "CONDUCTOR_SIZES":
+                item["conductor_sizes"] = text
             elif tag == "VOLTAGE":
                 item["voltage"] = text
             elif tag == "CONDUIT_TYPE":
@@ -101,6 +110,18 @@ def parse_markup_xml(xml_path: str):
                 item["matrix_type"] = text
             elif tag == "ADDED_LENGTH":
                 item["added_length"] = text
+            elif tag == "COUPLING":
+                item["coupling"] = text
+            elif tag == "CONNECTORS":
+                item["connectors"] = text
+            elif tag == "TERMINATORS":
+                item["terminators"] = text
+            elif tag == "DETAILED_LENGTH_FT":
+                item["detailed_length_ft"] = text
+            elif tag == "ROUNDED_LENGTH":
+                item["rounded_length"] = text
+            elif tag == "MULTIPLIER":
+                item["multiplier"] = text
             elif tag == "Page_Index":
                 item["page_index"] = text
             elif tag == "Color":

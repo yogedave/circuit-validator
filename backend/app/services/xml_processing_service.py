@@ -157,6 +157,16 @@ def build_item_packages(enriched_markups):
             "measurement_value": m.get("measurement_value"),
             "measurement_unit": m.get("measurement_unit"),
             "added_length": m.get("added_length"),
+            "conductor_sizes": m.get("conductor_sizes"),
+            "voltage": m.get("voltage"),
+            "conduit_type": m.get("conduit_type"),
+            "conduit_size": m.get("conduit_size"),
+            "coupling": m.get("coupling"),
+            "connectors": m.get("connectors"),
+            "terminators": m.get("terminators"),
+            "detailed_length_ft": m.get("detailed_length_ft"),
+            "rounded_length": m.get("rounded_length"),
+            "multiplier": m.get("multiplier"),
             "layer": m.get("layer"),
             "color": m.get("color"),
         })
@@ -589,6 +599,288 @@ def check_item_id_quality(xml_file_path):
     }
 
 
+def normalize_metadata_text(value):
+    return (value or "").strip()
+
+
+def normalize_conduit_size(value):
+    """
+    Normalize conduit sizes for comparison.
+    Examples:
+    1" -> 1
+    1.0" -> 1
+    1.25" -> 1.25
+    1 1/4" -> 1.25
+    1-1/4" -> 1.25
+    3/4" -> 0.75
+    """
+    import re
+    from fractions import Fraction
+
+    text = normalize_metadata_text(value)
+    if not text:
+        return ""
+
+    text = text.replace('"', '').replace("IN", "").strip()
+    text = text.replace("-", " ")
+    text = " ".join(text.split())
+
+    try:
+        # Mixed number: 1 1/4
+        if " " in text and "/" in text:
+            whole, frac = text.split(" ", 1)
+            value_float = float(whole) + float(Fraction(frac))
+            return f"{value_float:g}"
+
+        # Fraction only: 3/4
+        if "/" in text:
+            return f"{float(Fraction(text)):g}"
+
+        # Decimal / whole number
+        m = re.search(r"\d+(?:\.\d+)?", text)
+        if m:
+            return f"{float(m.group(0)):g}"
+
+    except Exception:
+        return text.upper()
+
+    return text.upper()
+
+
+def extract_conduit_size_from_subject(subject):
+    import re
+
+    text = normalize_metadata_text(subject)
+
+    # Common examples:
+    # O.H. - 1"-EMT
+    # O.H.  - 1 1/4"-EMT
+    # O.H. - 3/4"-EMT
+    # U.G. - 1"-PVC
+    # 3/4" STUB DOWN
+    m = re.search(r'(\d+\s+\d+/\d+|\d+-\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\s*"', text)
+    if not m:
+        return ""
+
+    return m.group(1).replace("-", " ").strip() + '"'
+
+
+def extract_conduit_type_from_subject(subject):
+    text = normalize_metadata_text(subject).upper()
+
+    known_types = ["EMT", "PVC", "RMC", "IMC", "FMC", "LFMC"]
+
+    for t in known_types:
+        if t in text:
+            return t
+
+    return ""
+
+
+def normalize_awg(value):
+    """
+    #10/2 -> #10
+    #10 AWG -> #10
+    10 AWG -> #10
+    """
+    import re
+
+    text = normalize_metadata_text(value).upper()
+    if not text:
+        return ""
+
+    m = re.search(r"#?\s*(\d+)", text)
+    if not m:
+        return ""
+
+    return f"#{m.group(1)}"
+
+
+def extract_awg_from_subject(subject):
+    return normalize_awg(subject)
+
+
+def normalize_voltage(value):
+    import re
+
+    text = normalize_metadata_text(value).upper()
+    if not text or text == "NONE":
+        return ""
+
+    m = re.search(r"(\d{2,4})\s*V", text)
+    if not m:
+        return ""
+
+    return f"{m.group(1)}V"
+
+
+def validate_subject_metadata_for_markup(markup):
+    """
+    Validates whether Subject text agrees with structured XML fields.
+
+    CURRENT LOCKED SCOPE:
+    1. CATEGORY = CONDUIT / U.G CONDUIT:
+       - Subject conduit size must match CONDUIT_SIZE
+       - Subject conduit type must match CONDUIT_TYPE
+
+    2. CATEGORY = WIRE:
+       - Subject conductor size must match CONDUCTOR_SIZES
+
+    Important:
+    - VOLTAGE is intentionally ignored for now.
+    - MC CABLE is intentionally ignored for now.
+    - This validation is independent from circuit validation.
+    """
+    category = (markup.get("category") or "").upper().strip()
+    subject = markup.get("subject") or ""
+
+    checks = []
+    issues = []
+
+    def add_check(field, subject_value, xml_value, normalized_subject, normalized_xml):
+        if not xml_value or str(xml_value).strip().upper() == "NONE":
+            return
+
+        match = normalized_subject == normalized_xml and normalized_subject != ""
+
+        check = {
+            "field": field,
+            "subject_value": subject_value,
+            "xml_value": xml_value,
+            "normalized_subject_value": normalized_subject,
+            "normalized_xml_value": normalized_xml,
+            "match": match,
+        }
+
+        checks.append(check)
+
+        if not match:
+            issues.append(
+                f"Subject {field} value '{subject_value or 'NOT FOUND'}' does not match XML {field} value '{xml_value}'"
+            )
+
+    # CONDUIT / U.G CONDUIT only
+    if category in ["CONDUIT", "U.G CONDUIT"]:
+        subject_size = extract_conduit_size_from_subject(subject)
+        xml_size = markup.get("conduit_size") or ""
+        add_check(
+            "CONDUIT_SIZE",
+            subject_size,
+            xml_size,
+            normalize_conduit_size(subject_size),
+            normalize_conduit_size(xml_size),
+        )
+
+        subject_type = extract_conduit_type_from_subject(subject)
+        xml_type = markup.get("conduit_type") or ""
+        add_check(
+            "CONDUIT_TYPE",
+            subject_type,
+            xml_type,
+            subject_type.upper(),
+            normalize_metadata_text(xml_type).upper(),
+        )
+
+    # WIRE only
+    elif category == "WIRE":
+        subject_awg = extract_awg_from_subject(subject)
+        xml_awg = markup.get("conductor_sizes") or ""
+        add_check(
+            "CONDUCTOR_SIZES",
+            subject_awg,
+            xml_awg,
+            normalize_awg(subject_awg),
+            normalize_awg(xml_awg),
+        )
+
+    else:
+        return {
+            "status": "not_applicable",
+            "subject": subject,
+            "checks": [],
+            "issues": [],
+        }
+
+    if issues:
+        status = "needs_review"
+    elif checks:
+        status = "verified"
+    else:
+        status = "not_applicable"
+
+    return {
+        "status": status,
+        "subject": subject,
+        "checks": checks,
+        "issues": issues,
+    }
+
+
+def apply_subject_metadata_consistency_validation(item_packages, validation_report):
+    """
+    Independent validation layer at package level.
+    Aggregates per-markup Subject vs XML structured field checks.
+    """
+    package_by_key = {
+        p.get("package_key"): p
+        for p in item_packages
+    }
+
+    updated = []
+
+    for v in validation_report:
+        package = package_by_key.get(v.get("package_key"))
+
+        if not package:
+            updated.append(v)
+            continue
+
+        markup_results = []
+        issues = []
+
+        for m in package.get("markups", []):
+            result = validate_subject_metadata_for_markup(m)
+
+            if result["status"] == "not_applicable":
+                continue
+
+            row = {
+                "markup_index": m.get("markup_index"),
+                "role": m.get("role"),
+                "category": m.get("category"),
+                "subject": m.get("subject"),
+                "item_from": m.get("from"),
+                "item_to": m.get("to"),
+                "circuit_number_raw": m.get("circuit_number_raw"),
+                "checks": result["checks"],
+                "issues": result["issues"],
+                "status": result["status"],
+            }
+
+            markup_results.append(row)
+
+            for issue in result["issues"]:
+                issues.append(f"Markup #{m.get('markup_index')}: {issue}")
+
+        if issues:
+            status = "needs_review"
+        elif markup_results:
+            status = "verified"
+        else:
+            status = "not_applicable"
+
+        v = dict(v)
+        v["subject_metadata_consistency"] = {
+            "status": status,
+            "issues": issues,
+            "markup_results": markup_results,
+        }
+
+        updated.append(v)
+
+    return updated
+
+
 def process_xml_project(xml_file_path, project_id, output_root="app/storage/projects"):
     project_dir = Path(output_root) / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -599,6 +891,7 @@ def process_xml_project(xml_file_path, project_id, output_root="app/storage/proj
     validation_report = [validate_package(p) for p in item_packages]
     validation_report = apply_pull_box_node_validation(item_packages, validation_report)
     validation_report = apply_item_id_consistency_validation(item_packages, validation_report)
+    validation_report = apply_subject_metadata_consistency_validation(item_packages, validation_report)
 
     summary = build_summary(enriched_markups, source_index, item_packages, validation_report)
 
@@ -618,6 +911,7 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
     status_counts = {}
     package_type_counts = {}
     item_id_consistency_counts = {}
+    subject_metadata_consistency_counts = {}
     role_counts = {}
     category_counts = {}
 
@@ -627,6 +921,9 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
 
         consistency_status = (v.get("item_id_consistency") or {}).get("status", "not_checked")
         item_id_consistency_counts[consistency_status] = item_id_consistency_counts.get(consistency_status, 0) + 1
+
+        subject_status = (v.get("subject_metadata_consistency") or {}).get("status", "not_checked")
+        subject_metadata_consistency_counts[subject_status] = subject_metadata_consistency_counts.get(subject_status, 0) + 1
 
     for m in enriched_markups:
         role = role_from_markup(m)
@@ -642,6 +939,7 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
         "status_counts": status_counts,
         "package_type_counts": package_type_counts,
         "item_id_consistency_counts": item_id_consistency_counts,
+        "subject_metadata_consistency_counts": subject_metadata_consistency_counts,
         "role_counts": role_counts,
         "category_counts": category_counts,
         "top_sources": source_index[:10],

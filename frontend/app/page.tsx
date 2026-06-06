@@ -23,6 +23,7 @@ type Summary = {
   status_counts: Record<string, number>;
   package_type_counts: Record<string, number>;
   item_id_consistency_counts?: Record<string, number>;
+  subject_metadata_consistency_counts?: Record<string, number>;
   role_counts: Record<string, number>;
   category_counts: Record<string, number>;
 };
@@ -37,6 +38,34 @@ type ItemIdConsistency = {
   real_to_values: string[];
   issues: string[];
   affected_markups: Markup[];
+};
+
+type SubjectMetadataCheck = {
+  field: string;
+  subject_value: string;
+  xml_value: string;
+  normalized_subject_value: string;
+  normalized_xml_value: string;
+  match: boolean;
+};
+
+type SubjectMetadataMarkupResult = {
+  markup_index: number;
+  role: string;
+  category: string;
+  subject: string;
+  item_from: string;
+  item_to: string;
+  circuit_number_raw: string;
+  checks: SubjectMetadataCheck[];
+  issues: string[];
+  status: string;
+};
+
+type SubjectMetadataConsistency = {
+  status: string;
+  issues: string[];
+  markup_results: SubjectMetadataMarkupResult[];
 };
 
 type PackageValidation = {
@@ -60,6 +89,7 @@ type PackageValidation = {
   wire_callout_subjects: string[];
   box_subjects: string[];
   item_id_consistency?: ItemIdConsistency;
+  subject_metadata_consistency?: SubjectMetadataConsistency;
 };
 
 type Markup = {
@@ -242,13 +272,22 @@ export default function Home() {
     [allPackages]
   );
 
+  const subjectMetadataIssues = useMemo(
+    () =>
+      allPackages.filter(
+        (p) => p.subject_metadata_consistency?.status === "needs_review"
+      ),
+    [allPackages]
+  );
+
   const cleanPackages = useMemo(
     () =>
       allPackages.filter(
         (p) =>
           p.status !== "needs_review" &&
           p.status !== "partially_verified_xml" &&
-          p.item_id_consistency?.status !== "needs_review"
+          p.item_id_consistency?.status !== "needs_review" &&
+          p.subject_metadata_consistency?.status !== "needs_review"
       ),
     [allPackages]
   );
@@ -336,6 +375,8 @@ export default function Home() {
       "ITEM-ID FROM Values": (p.item_id_consistency?.real_from_values || []).join(" | "),
       "ITEM-ID Real TO Values": (p.item_id_consistency?.real_to_values || []).join(" | "),
       "ITEM-ID Consistency Issues": (p.item_id_consistency?.issues || []).join(" | "),
+      "Subject Metadata Status": p.subject_metadata_consistency?.status || "",
+      "Subject Metadata Issues": (p.subject_metadata_consistency?.issues || []).join(" | "),
     });
 
     const workbook = XLSX.utils.book_new();
@@ -584,6 +625,11 @@ export default function Home() {
               onOpen={openPackageDetail}
             />
 
+            <SubjectMetadataConsistencyTable
+              rows={subjectMetadataIssues}
+              onOpen={openPackageDetail}
+            />
+
             <PackageTable
               title="Needs Review"
               description="These packages have strict circuit-group mismatches or missing related data. Review these first."
@@ -817,6 +863,77 @@ function ItemIdConsistencyTable({
   );
 }
 
+function SubjectMetadataConsistencyTable({
+  rows,
+  onOpen,
+}: {
+  rows: PackageValidation[];
+  onOpen: (packageKey: string) => void;
+}) {
+  return (
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mb-4">
+        <h2 className="text-lg font-semibold">Subject Metadata Consistency Review</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Checks whether the visible Subject text matches structured XML fields like CONDUIT_TYPE,
+          CONDUIT_SIZE, CONDUCTOR_SIZES, and VOLTAGE.
+        </p>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+          No Subject Metadata consistency issues found.
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-slate-200">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <th className="p-3">Package</th>
+                <th className="p-3">Status</th>
+                <th className="p-3">Issue Count</th>
+                <th className="p-3">Issues</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const consistency = row.subject_metadata_consistency;
+
+                return (
+                  <tr key={row.package_key} className="border-b align-top">
+                    <td className="p-3">
+                      <button
+                        onClick={() => onOpen(row.package_key)}
+                        className="text-left font-semibold text-blue-700 hover:underline"
+                      >
+                        {row.package_key}
+                      </button>
+                      <div className="text-xs text-slate-500">
+                        Source: {row.source} | Item: {row.item_id}
+                      </div>
+                    </td>
+                    <td className="p-3">
+                      <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
+                        needs_review
+                      </span>
+                    </td>
+                    <td className="p-3">
+                      {consistency?.issues?.length || 0}
+                    </td>
+                    <td className="p-3 text-red-700">
+                      <ListText items={consistency?.issues || []} />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function PackageTable({
   title,
   description,
@@ -1027,6 +1144,8 @@ function PackageDetailPanel({
 
       <ItemIdConsistencyDetail consistency={validation.item_id_consistency} />
 
+      <SubjectMetadataConsistencyDetail consistency={validation.subject_metadata_consistency} />
+
       <MarkupTable title="Conduit Markups" rows={conduitMarkups} />
       <MarkupTable title="Wire / Callout / MC Cable Markups" rows={wireMarkups} />
       <MarkupTable title="Box Markups" rows={boxMarkups} />
@@ -1114,6 +1233,79 @@ function ItemIdConsistencyDetail({
       <div className="text-xs text-slate-500">
         Note: Empty and NONE TO values are ignored for TO consistency.
       </div>
+    </div>
+  );
+}
+
+function SubjectMetadataConsistencyDetail({
+  consistency,
+}: {
+  consistency?: SubjectMetadataConsistency;
+}) {
+  if (!consistency) {
+    return null;
+  }
+
+  const hasIssue = consistency.status === "needs_review";
+
+  return (
+    <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
+      <h3 className="mb-3 font-semibold">Subject Metadata Consistency</h3>
+
+      <div className="mb-4 grid gap-4 md:grid-cols-3">
+        <EvidenceBlock
+          title="Status"
+          items={[consistency.status]}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Issues"
+          items={consistency.issues}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Checked Markups"
+          items={[String(consistency.markup_results?.length || 0)]}
+        />
+      </div>
+
+      {consistency.markup_results?.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b bg-slate-50 uppercase tracking-wide text-slate-500">
+                <th className="p-2">Index</th>
+                <th className="p-2">Role</th>
+                <th className="p-2">Subject</th>
+                <th className="p-2">Field</th>
+                <th className="p-2">Subject Value</th>
+                <th className="p-2">XML Value</th>
+                <th className="p-2">Match</th>
+              </tr>
+            </thead>
+            <tbody>
+              {consistency.markup_results.flatMap((result) =>
+                result.checks.map((check, index) => (
+                  <tr
+                    key={`${result.markup_index}-${check.field}-${index}`}
+                    className="border-b align-top"
+                  >
+                    <td className="p-2">{result.markup_index}</td>
+                    <td className="p-2">{result.role}</td>
+                    <td className="p-2">{result.subject}</td>
+                    <td className="p-2 font-semibold">{check.field}</td>
+                    <td className="p-2">{check.subject_value || "NOT FOUND"}</td>
+                    <td className="p-2">{check.xml_value || "—"}</td>
+                    <td className={check.match ? "p-2 text-green-700" : "p-2 text-red-700"}>
+                      {check.match ? "Yes" : "No"}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
