@@ -24,6 +24,7 @@ type Summary = {
   package_type_counts: Record<string, number>;
   item_id_consistency_counts?: Record<string, number>;
   subject_metadata_consistency_counts?: Record<string, number>;
+  wire_id_sequence_consistency_counts?: Record<string, number>;
   role_counts: Record<string, number>;
   category_counts: Record<string, number>;
 };
@@ -68,6 +69,36 @@ type SubjectMetadataConsistency = {
   markup_results: SubjectMetadataMarkupResult[];
 };
 
+type WireIdAffectedMarkup = {
+  markup_index: number;
+  role: string;
+  category: string;
+  subject: string;
+  wire_id: number;
+  from: string;
+  to: string;
+  circuit_number_raw: string;
+  circuit_groups: string[];
+  layer: string;
+};
+
+type WireIdFamilyResult = {
+  wire_family: string;
+  status: string;
+  actual_ids: number[];
+  expected_ids: number[];
+  missing_ids: number[];
+  duplicate_ids: number[];
+  affected_markups: WireIdAffectedMarkup[];
+  issues: string[];
+};
+
+type WireIdSequenceConsistency = {
+  status: string;
+  issues: string[];
+  family_results: WireIdFamilyResult[];
+};
+
 type PackageValidation = {
   package_key: string;
   source: string;
@@ -90,6 +121,7 @@ type PackageValidation = {
   box_subjects: string[];
   item_id_consistency?: ItemIdConsistency;
   subject_metadata_consistency?: SubjectMetadataConsistency;
+  wire_id_sequence_consistency?: WireIdSequenceConsistency;
 };
 
 type Markup = {
@@ -280,6 +312,14 @@ export default function Home() {
     [allPackages]
   );
 
+  const wireIdSequenceIssues = useMemo(
+    () =>
+      allPackages.filter(
+        (p) => p.wire_id_sequence_consistency?.status === "needs_review"
+      ),
+    [allPackages]
+  );
+
   const cleanPackages = useMemo(
     () =>
       allPackages.filter(
@@ -287,7 +327,8 @@ export default function Home() {
           p.status !== "needs_review" &&
           p.status !== "partially_verified_xml" &&
           p.item_id_consistency?.status !== "needs_review" &&
-          p.subject_metadata_consistency?.status !== "needs_review"
+          p.subject_metadata_consistency?.status !== "needs_review" &&
+          p.wire_id_sequence_consistency?.status !== "needs_review"
       ),
     [allPackages]
   );
@@ -377,6 +418,8 @@ export default function Home() {
       "ITEM-ID Consistency Issues": (p.item_id_consistency?.issues || []).join(" | "),
       "Subject Metadata Status": p.subject_metadata_consistency?.status || "",
       "Subject Metadata Issues": (p.subject_metadata_consistency?.issues || []).join(" | "),
+      "Wire ID Sequence Status": p.wire_id_sequence_consistency?.status || "",
+      "Wire ID Sequence Issues": (p.wire_id_sequence_consistency?.issues || []).join(" | "),
     });
 
     const workbook = XLSX.utils.book_new();
@@ -627,6 +670,11 @@ export default function Home() {
 
             <SubjectMetadataConsistencyTable
               rows={subjectMetadataIssues}
+              onOpen={openPackageDetail}
+            />
+
+            <WireIdSequenceTable
+              rows={wireIdSequenceIssues}
               onOpen={openPackageDetail}
             />
 
@@ -934,6 +982,88 @@ function SubjectMetadataConsistencyTable({
   );
 }
 
+function WireIdSequenceTable({
+  rows,
+  onOpen,
+}: {
+  rows: PackageValidation[];
+  onOpen: (packageKey: string) => void;
+}) {
+  return (
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mb-4">
+        <h2 className="text-lg font-semibold">Wire ID Sequence Review</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Checks CATEGORY = WIRE subjects containing ID# numbers. Sequence must start at ID#0 and continue without missing or duplicate IDs per package and wire family.
+        </p>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+          No Wire ID sequence issues found.
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-slate-200">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <th className="p-3">Package</th>
+                <th className="p-3">Status</th>
+                <th className="p-3">Wire Family</th>
+                <th className="p-3">Actual IDs</th>
+                <th className="p-3">Expected IDs</th>
+                <th className="p-3">Issues</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.flatMap((row) => {
+                const families =
+                  row.wire_id_sequence_consistency?.family_results?.filter(
+                    (family) => family.status === "needs_review"
+                  ) || [];
+
+                return families.map((family) => (
+                  <tr
+                    key={`${row.package_key}-${family.wire_family}`}
+                    className="border-b align-top"
+                  >
+                    <td className="p-3">
+                      <button
+                        onClick={() => onOpen(row.package_key)}
+                        className="text-left font-semibold text-blue-700 hover:underline"
+                      >
+                        {row.package_key}
+                      </button>
+                      <div className="text-xs text-slate-500">
+                        Source: {row.source} | Item: {row.item_id}
+                      </div>
+                    </td>
+                    <td className="p-3">
+                      <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
+                        needs_review
+                      </span>
+                    </td>
+                    <td className="p-3">{family.wire_family}</td>
+                    <td className="p-3">
+                      {family.actual_ids.map((id) => `ID#${id}`).join(", ")}
+                    </td>
+                    <td className="p-3">
+                      {family.expected_ids.map((id) => `ID#${id}`).join(", ")}
+                    </td>
+                    <td className="p-3 text-red-700">
+                      <ListText items={family.issues || []} />
+                    </td>
+                  </tr>
+                ));
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function PackageTable({
   title,
   description,
@@ -1146,6 +1276,8 @@ function PackageDetailPanel({
 
       <SubjectMetadataConsistencyDetail consistency={validation.subject_metadata_consistency} />
 
+      <WireIdSequenceDetail consistency={validation.wire_id_sequence_consistency} />
+
       <MarkupTable title="Conduit Markups" rows={conduitMarkups} />
       <MarkupTable title="Wire / Callout / MC Cable Markups" rows={wireMarkups} />
       <MarkupTable title="Box Markups" rows={boxMarkups} />
@@ -1302,6 +1434,91 @@ function SubjectMetadataConsistencyDetail({
                   </tr>
                 ))
               )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WireIdSequenceDetail({
+  consistency,
+}: {
+  consistency?: WireIdSequenceConsistency;
+}) {
+  if (!consistency) {
+    return null;
+  }
+
+  const hasIssue = consistency.status === "needs_review";
+
+  return (
+    <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
+      <h3 className="mb-3 font-semibold">Wire ID Sequence Consistency</h3>
+
+      <div className="mb-4 grid gap-4 md:grid-cols-3">
+        <EvidenceBlock
+          title="Status"
+          items={[consistency.status]}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Issues"
+          items={consistency.issues}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Checked Families"
+          items={[String(consistency.family_results?.length || 0)]}
+        />
+      </div>
+
+      {consistency.family_results?.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b bg-slate-50 uppercase tracking-wide text-slate-500">
+                <th className="p-2">Wire Family</th>
+                <th className="p-2">Status</th>
+                <th className="p-2">Actual IDs</th>
+                <th className="p-2">Expected IDs</th>
+                <th className="p-2">Missing IDs</th>
+                <th className="p-2">Duplicate IDs</th>
+                <th className="p-2">Affected Markups</th>
+                <th className="p-2">Issues</th>
+              </tr>
+            </thead>
+            <tbody>
+              {consistency.family_results.map((family) => (
+                <tr
+                  key={family.wire_family}
+                  className="border-b align-top"
+                >
+                  <td className="p-2">{family.wire_family}</td>
+                  <td className={family.status === "needs_review" ? "p-2 text-red-700" : "p-2 text-green-700"}>
+                    {family.status}
+                  </td>
+                  <td className="p-2">
+                    {family.actual_ids.map((id) => `ID#${id}`).join(", ") || "—"}
+                  </td>
+                  <td className="p-2">
+                    {family.expected_ids.map((id) => `ID#${id}`).join(", ") || "—"}
+                  </td>
+                  <td className="p-2 text-red-700">
+                    {family.missing_ids.map((id) => `ID#${id}`).join(", ") || "—"}
+                  </td>
+                  <td className="p-2 text-red-700">
+                    {family.duplicate_ids.map((id) => `ID#${id}`).join(", ") || "—"}
+                  </td>
+                  <td className="p-2">
+                    {family.affected_markups.map((m) => `#${m.markup_index} ${m.subject}`).join(" | ")}
+                  </td>
+                  <td className="p-2 text-red-700">
+                    <ListText items={family.issues || []} />
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
