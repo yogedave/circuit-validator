@@ -25,6 +25,7 @@ type Summary = {
   item_id_consistency_counts?: Record<string, number>;
   subject_metadata_consistency_counts?: Record<string, number>;
   wire_id_sequence_consistency_counts?: Record<string, number>;
+  wire_phase_circuit_consistency_counts?: Record<string, number>;
   role_counts: Record<string, number>;
   category_counts: Record<string, number>;
 };
@@ -99,6 +100,34 @@ type WireIdSequenceConsistency = {
   family_results: WireIdFamilyResult[];
 };
 
+type WirePhaseCircuitResult = {
+  circuit_number: number;
+  subject_phase: string;
+  expected_phase: string;
+  match: boolean;
+};
+
+type WirePhaseCheckedMarkup = {
+  markup_index: number;
+  status: string;
+  subject: string;
+  subject_phase: string;
+  circuit_number_raw: string;
+  circuit_numbers: number[];
+  circuit_results: WirePhaseCircuitResult[];
+  issues: string[];
+  from: string;
+  to: string;
+  layer: string;
+  circuit_groups: string[];
+};
+
+type WirePhaseCircuitConsistency = {
+  status: string;
+  issues: string[];
+  checked_markups: WirePhaseCheckedMarkup[];
+};
+
 type PackageValidation = {
   package_key: string;
   source: string;
@@ -122,6 +151,7 @@ type PackageValidation = {
   item_id_consistency?: ItemIdConsistency;
   subject_metadata_consistency?: SubjectMetadataConsistency;
   wire_id_sequence_consistency?: WireIdSequenceConsistency;
+  wire_phase_circuit_consistency?: WirePhaseCircuitConsistency;
 };
 
 type Markup = {
@@ -320,6 +350,14 @@ export default function Home() {
     [allPackages]
   );
 
+  const wirePhaseCircuitIssues = useMemo(
+    () =>
+      allPackages.filter(
+        (p) => p.wire_phase_circuit_consistency?.status === "needs_review"
+      ),
+    [allPackages]
+  );
+
   const cleanPackages = useMemo(
     () =>
       allPackages.filter(
@@ -328,7 +366,8 @@ export default function Home() {
           p.status !== "partially_verified_xml" &&
           p.item_id_consistency?.status !== "needs_review" &&
           p.subject_metadata_consistency?.status !== "needs_review" &&
-          p.wire_id_sequence_consistency?.status !== "needs_review"
+          p.wire_id_sequence_consistency?.status !== "needs_review" &&
+          p.wire_phase_circuit_consistency?.status !== "needs_review"
       ),
     [allPackages]
   );
@@ -420,6 +459,8 @@ export default function Home() {
       "Subject Metadata Issues": (p.subject_metadata_consistency?.issues || []).join(" | "),
       "Wire ID Sequence Status": p.wire_id_sequence_consistency?.status || "",
       "Wire ID Sequence Issues": (p.wire_id_sequence_consistency?.issues || []).join(" | "),
+      "Wire Phase Circuit Status": p.wire_phase_circuit_consistency?.status || "",
+      "Wire Phase Circuit Issues": (p.wire_phase_circuit_consistency?.issues || []).join(" | "),
     });
 
     const workbook = XLSX.utils.book_new();
@@ -675,6 +716,11 @@ export default function Home() {
 
             <WireIdSequenceTable
               rows={wireIdSequenceIssues}
+              onOpen={openPackageDetail}
+            />
+
+            <WirePhaseCircuitTable
+              rows={wirePhaseCircuitIssues}
               onOpen={openPackageDetail}
             />
 
@@ -1064,6 +1110,84 @@ function WireIdSequenceTable({
   );
 }
 
+function WirePhaseCircuitTable({
+  rows,
+  onOpen,
+}: {
+  rows: PackageValidation[];
+  onOpen: (packageKey: string) => void;
+}) {
+  return (
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="mb-4">
+        <h2 className="text-lg font-semibold">Wire Phase Circuit Review</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Checks CATEGORY = WIRE subjects containing A+N, B+N, or C+N. Circuit numbers must follow the repeating pattern: 1,2=A+N; 3,4=B+N; 5,6=C+N.
+        </p>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+          No Wire Phase Circuit issues found.
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-slate-200">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <th className="p-3">Package</th>
+                <th className="p-3">Subject</th>
+                <th className="p-3">Subject Phase</th>
+                <th className="p-3">Circuit</th>
+                <th className="p-3">Expected Phase</th>
+                <th className="p-3">Issues</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.flatMap((row) => {
+                const failedMarkups =
+                  row.wire_phase_circuit_consistency?.checked_markups?.filter(
+                    (m) => m.status === "needs_review"
+                  ) || [];
+
+                return failedMarkups.flatMap((markup) =>
+                  markup.circuit_results
+                    .filter((result) => !result.match)
+                    .map((result) => (
+                      <tr
+                        key={`${row.package_key}-${markup.markup_index}-${result.circuit_number}`}
+                        className="border-b align-top"
+                      >
+                        <td className="p-3">
+                          <button
+                            onClick={() => onOpen(row.package_key)}
+                            className="text-left font-semibold text-blue-700 hover:underline"
+                          >
+                            {row.package_key}
+                          </button>
+                          <div className="text-xs text-slate-500">
+                            Source: {row.source} | Item: {row.item_id}
+                          </div>
+                        </td>
+                        <td className="p-3">{markup.subject}</td>
+                        <td className="p-3 font-semibold">{result.subject_phase}</td>
+                        <td className="p-3">{result.circuit_number}</td>
+                        <td className="p-3 text-red-700">{result.expected_phase}</td>
+                        <td className="p-3 text-red-700">
+                          <ListText items={markup.issues || []} />
+                        </td>
+                      </tr>
+                    ))
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function PackageTable({
   title,
   description,
@@ -1277,6 +1401,8 @@ function PackageDetailPanel({
       <SubjectMetadataConsistencyDetail consistency={validation.subject_metadata_consistency} />
 
       <WireIdSequenceDetail consistency={validation.wire_id_sequence_consistency} />
+
+      <WirePhaseCircuitDetail consistency={validation.wire_phase_circuit_consistency} />
 
       <MarkupTable title="Conduit Markups" rows={conduitMarkups} />
       <MarkupTable title="Wire / Callout / MC Cable Markups" rows={wireMarkups} />

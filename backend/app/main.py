@@ -9,8 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.services.xml_processing_service import process_xml_project, load_project_file, check_item_id_quality
 
 
-UPLOAD_DIR = Path("uploads")
-UPLOAD_DIR.mkdir(exist_ok=True)
+from app.paths import UPLOAD_DIR
 
 app = FastAPI(title="Circuit Validator API")
 

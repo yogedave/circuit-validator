@@ -4,6 +4,7 @@ from collections import defaultdict
 
 from app.parser.xml_parser import parse_markup_xml
 from app.parser.circuit_parser import parse_circuit_number
+from app.paths import PROJECTS_DIR
 
 
 def unique_preserve_order(values):
@@ -1050,8 +1051,176 @@ def apply_wire_id_sequence_validation(item_packages, validation_report):
     return updated
 
 
-def process_xml_project(xml_file_path, project_id, output_root="app/storage/projects"):
-    project_dir = Path(output_root) / project_id
+def extract_subject_phase(subject):
+    """
+    Extract A+N / B+N / C+N from WIRE subject.
+    """
+    import re
+
+    text = subject or ""
+    match = re.search(r"\b([ABC]\+N)\b", text, flags=re.IGNORECASE)
+
+    if not match:
+        return ""
+
+    return match.group(1).upper()
+
+
+def extract_numeric_circuits_from_text(circuit_text):
+    """
+    Extract numeric circuit numbers from circuit text.
+
+    Examples:
+    16N -> [16]
+    13N,14N -> [13,14]
+    (13N,14N) -> [13,14]
+
+    This intentionally extracts numbers only.
+    """
+    import re
+
+    text = circuit_text or ""
+    matches = re.findall(r"\d+", text)
+    return [int(x) for x in matches]
+
+
+def expected_phase_for_circuit_number(circuit_number):
+    """
+    Circuit phase mapping:
+    1,2   -> A+N
+    3,4   -> B+N
+    5,6   -> C+N
+    7,8   -> A+N
+    9,10  -> B+N
+    11,12 -> C+N
+    and so on.
+    """
+    if circuit_number <= 0:
+        return ""
+
+    position = ((circuit_number - 1) % 6) + 1
+
+    if position in [1, 2]:
+        return "A+N"
+
+    if position in [3, 4]:
+        return "B+N"
+
+    if position in [5, 6]:
+        return "C+N"
+
+    return ""
+
+
+def apply_wire_phase_circuit_validation(item_packages, validation_report):
+    """
+    Independent validation layer:
+    For CATEGORY = WIRE rows whose Subject contains A+N / B+N / C+N,
+    validate that CIRCUIT_NUMBER maps to the same phase group.
+
+    WIRE rows without A+N/B+N/C+N are ignored.
+    Non-WIRE rows are ignored.
+    """
+    package_by_key = {
+        p.get("package_key"): p
+        for p in item_packages
+    }
+
+    updated = []
+
+    for v in validation_report:
+        package = package_by_key.get(v.get("package_key"))
+
+        if not package:
+            updated.append(v)
+            continue
+
+        checked_markups = []
+        all_issues = []
+
+        for m in package.get("markups", []):
+            category = (m.get("category") or "").upper().strip()
+
+            if category != "WIRE":
+                continue
+
+            subject = m.get("subject") or ""
+            subject_phase = extract_subject_phase(subject)
+
+            if not subject_phase:
+                continue
+
+            circuit_raw = m.get("circuit_number_raw") or ""
+            circuit_numbers = extract_numeric_circuits_from_text(circuit_raw)
+
+            if not circuit_numbers:
+                continue
+
+            circuit_results = []
+            markup_issues = []
+
+            for circuit_number in circuit_numbers:
+                expected_phase = expected_phase_for_circuit_number(circuit_number)
+                match = subject_phase == expected_phase
+
+                result = {
+                    "circuit_number": circuit_number,
+                    "subject_phase": subject_phase,
+                    "expected_phase": expected_phase,
+                    "match": match,
+                }
+
+                circuit_results.append(result)
+
+                if not match:
+                    markup_issues.append(
+                        f"Subject phase {subject_phase} does not match circuit {circuit_number}. Circuit {circuit_number} maps to {expected_phase}."
+                    )
+
+            status = "needs_review" if markup_issues else "verified"
+
+            for issue in markup_issues:
+                all_issues.append(f"Markup #{m.get('markup_index')}: {issue}")
+
+            checked_markups.append({
+                "markup_index": m.get("markup_index"),
+                "status": status,
+                "subject": subject,
+                "subject_phase": subject_phase,
+                "circuit_number_raw": circuit_raw,
+                "circuit_numbers": circuit_numbers,
+                "circuit_results": circuit_results,
+                "issues": markup_issues,
+                "from": m.get("from"),
+                "to": m.get("to"),
+                "layer": m.get("layer"),
+                "circuit_groups": m.get("circuit_groups") or [],
+            })
+
+        if all_issues:
+            status = "needs_review"
+        elif checked_markups:
+            status = "verified"
+        else:
+            status = "not_applicable"
+
+        v = dict(v)
+        v["wire_phase_circuit_consistency"] = {
+            "status": status,
+            "issues": all_issues,
+            "checked_markups": checked_markups,
+        }
+
+        updated.append(v)
+
+    return updated
+
+
+def process_xml_project(xml_file_path, project_id, output_root=None):
+    if output_root is None:
+        project_dir = PROJECTS_DIR / project_id
+    else:
+        project_dir = Path(output_root) / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
 
     enriched_markups = enrich_markups(xml_file_path)
@@ -1062,6 +1231,7 @@ def process_xml_project(xml_file_path, project_id, output_root="app/storage/proj
     validation_report = apply_item_id_consistency_validation(item_packages, validation_report)
     validation_report = apply_subject_metadata_consistency_validation(item_packages, validation_report)
     validation_report = apply_wire_id_sequence_validation(item_packages, validation_report)
+    validation_report = apply_wire_phase_circuit_validation(item_packages, validation_report)
 
     summary = build_summary(enriched_markups, source_index, item_packages, validation_report)
 
@@ -1083,6 +1253,7 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
     item_id_consistency_counts = {}
     subject_metadata_consistency_counts = {}
     wire_id_sequence_consistency_counts = {}
+    wire_phase_circuit_consistency_counts = {}
     role_counts = {}
     category_counts = {}
 
@@ -1098,6 +1269,9 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
 
         wire_id_status = (v.get("wire_id_sequence_consistency") or {}).get("status", "not_checked")
         wire_id_sequence_consistency_counts[wire_id_status] = wire_id_sequence_consistency_counts.get(wire_id_status, 0) + 1
+
+        wire_phase_status = (v.get("wire_phase_circuit_consistency") or {}).get("status", "not_checked")
+        wire_phase_circuit_consistency_counts[wire_phase_status] = wire_phase_circuit_consistency_counts.get(wire_phase_status, 0) + 1
 
     for m in enriched_markups:
         role = role_from_markup(m)
@@ -1115,6 +1289,7 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
         "item_id_consistency_counts": item_id_consistency_counts,
         "subject_metadata_consistency_counts": subject_metadata_consistency_counts,
         "wire_id_sequence_consistency_counts": wire_id_sequence_consistency_counts,
+        "wire_phase_circuit_consistency_counts": wire_phase_circuit_consistency_counts,
         "role_counts": role_counts,
         "category_counts": category_counts,
         "top_sources": source_index[:10],
@@ -1126,8 +1301,11 @@ def save_json(path, data):
         json.dump(data, f, indent=2)
 
 
-def load_project_file(project_id, filename, output_root="app/storage/projects"):
-    path = Path(output_root) / project_id / filename
+def load_project_file(project_id, filename, output_root=None):
+    if output_root is None:
+        path = PROJECTS_DIR / project_id / filename
+    else:
+        path = Path(output_root) / project_id / filename
 
     if not path.exists():
         raise FileNotFoundError(f"Project file not found: {path}")
