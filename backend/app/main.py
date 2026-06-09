@@ -5,6 +5,8 @@ from urllib.parse import unquote
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.services.xml_processing_service import process_xml_project, load_project_file, check_item_id_quality
 
@@ -24,6 +26,10 @@ app.add_middleware(
 
 @app.get("/")
 def root():
+    from app.paths import FRONTEND_DIR
+    index_path = FRONTEND_DIR / "index.html"
+    if index_path.exists():
+        return FileResponse(index_path)
     return {
         "message": "Circuit Validator API is running",
         "endpoints": [
@@ -121,3 +127,8 @@ def get_sources(project_id: str):
         return load_project_file(project_id, "source_index.json")
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Project not found")
+
+
+from app.paths import FRONTEND_DIR
+if FRONTEND_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR)), name="frontend")

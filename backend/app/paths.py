@@ -15,6 +15,7 @@ if IS_FROZEN:
     UPLOAD_DIR = STORAGE_DIR / "uploads"
     PROJECTS_DIR = STORAGE_DIR / "projects"
     OUTPUTS_DIR = EXE_DIR / "outputs"
+    FRONTEND_DIR = BUNDLE_ROOT / "frontend_dist"
 else:
     # Development paths relative to backend root
     ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +23,7 @@ else:
     UPLOAD_DIR = ROOT / "uploads"
     PROJECTS_DIR = STORAGE_DIR / "projects"
     OUTPUTS_DIR = ROOT / "outputs"
+    FRONTEND_DIR = ROOT.parent / "frontend" / "out"
 
 # Ensure persistent directories exist
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

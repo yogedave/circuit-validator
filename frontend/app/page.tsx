@@ -1653,6 +1653,87 @@ function WireIdSequenceDetail({
   );
 }
 
+function WirePhaseCircuitDetail({
+  consistency,
+}: {
+  consistency?: WirePhaseCircuitConsistency;
+}) {
+  if (!consistency) {
+    return null;
+  }
+
+  const hasIssue = consistency.status === "needs_review";
+
+  return (
+    <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
+      <h3 className="mb-3 font-semibold">Wire Phase Circuit Consistency</h3>
+
+      <div className="mb-4 grid gap-4 md:grid-cols-3">
+        <EvidenceBlock
+          title="Status"
+          items={[consistency.status]}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Issues"
+          items={consistency.issues}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Checked Markups"
+          items={[String(consistency.checked_markups?.length || 0)]}
+        />
+      </div>
+
+      {consistency.checked_markups?.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b bg-slate-50 uppercase tracking-wide text-slate-500">
+                <th className="p-2">Markup Index</th>
+                <th className="p-2">Subject</th>
+                <th className="p-2">Subject Phase</th>
+                <th className="p-2">Circuit Raw</th>
+                <th className="p-2">Circuit Numbers</th>
+                <th className="p-2">Phase Matching Results</th>
+                <th className="p-2">Issues</th>
+              </tr>
+            </thead>
+            <tbody>
+              {consistency.checked_markups.map((markup) => (
+                <tr
+                  key={markup.markup_index}
+                  className="border-b align-top"
+                >
+                  <td className="p-2">#{markup.markup_index}</td>
+                  <td className="p-2">{markup.subject}</td>
+                  <td className="p-2">{markup.subject_phase}</td>
+                  <td className="p-2 font-mono">{markup.circuit_number_raw || "—"}</td>
+                  <td className="p-2 font-mono">
+                    {markup.circuit_numbers?.join(", ") || "—"}
+                  </td>
+                  <td className="p-2">
+                    <div className="space-y-1">
+                      {markup.circuit_results?.map((res, i) => (
+                        <div key={i} className={res.match ? "text-green-700" : "text-red-700"}>
+                          Circuit {res.circuit_number}: {res.subject_phase} vs {res.expected_phase} ({res.match ? "Match" : "Mismatch"})
+                        </div>
+                      )) || "—"}
+                    </div>
+                  </td>
+                  <td className="p-2 text-red-700">
+                    <ListText items={markup.issues || []} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function MarkupTable({ title, rows }: { title: string; rows: Markup[] }) {
   return (
     <div className="mb-5">
