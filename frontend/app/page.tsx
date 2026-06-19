@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import * as XLSX from "xlsx";
 
 const API_BASE_URL =
@@ -593,12 +594,28 @@ export default function Home() {
   return (
     <main className="min-h-screen bg-slate-50 p-6 text-slate-900">
       <div className="mx-auto max-w-7xl">
-        <header className="mb-6">
-          <h1 className="text-3xl font-bold">Circuit XML Validator</h1>
-          <p className="mt-2 text-sm text-slate-600">
-            Upload a markup XML file and validate circuit/package consistency
-            using strict exact circuit-group matching.
-          </p>
+        <header className="mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-bold">Circuit XML Validator</h1>
+            <p className="mt-2 text-sm text-slate-600">
+              Upload a markup XML file and validate circuit/package consistency
+              using strict exact circuit-group matching.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <Link
+              href="/calculator"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#8C6D58] hover:bg-[#7D5F4A] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition duration-200"
+            >
+              Conduit Calculator →
+            </Link>
+            <Link
+              href="/box-fill"
+              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition duration-200"
+            >
+              Box Fill Calculator →
+            </Link>
+          </div>
         </header>
 
         <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
