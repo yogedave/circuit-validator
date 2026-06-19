@@ -316,6 +316,7 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [preflightWarning, setPreflightWarning] = useState<PreflightResult | null>(null);
+  const [cleanCategoryOpen, setCleanCategoryOpen] = useState(false);
 
   const needsReview = useMemo(
     () => allPackages.filter((p) => p.status === "needs_review"),
@@ -707,20 +708,6 @@ export default function Home() {
               />
             )}
 
-            {(selectedPackage || detailLoading) && (
-
-  <DetailDrawer
-
-    detail={selectedPackage}
-
-    loading={detailLoading}
-
-    onClose={() => setSelectedPackage(null)}
-
-  />
-
-)}
-
             <ItemIdConsistencyTable
               rows={itemIdConsistencyIssues}
               onOpen={openPackageDetail}
@@ -755,37 +742,60 @@ export default function Home() {
               onOpen={openPackageDetail}
             />
 
-            <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="mb-2 text-lg font-semibold">
-                Verified / Clean Items by Category
-              </h2>
-              <p className="mb-4 text-sm text-slate-600">
-                Needs Review and Partially Verified items are not repeated here.
-              </p>
+            <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+              <button
+                onClick={() => setCleanCategoryOpen(!cleanCategoryOpen)}
+                className="w-full flex items-center justify-between p-5 text-left hover:bg-slate-50 transition-colors focus:outline-none"
+              >
+                <div>
+                  <h2 className="text-lg font-semibold flex items-center gap-2">
+                    Verified / Clean Items by Category
+                    <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                      {cleanPackages.length} {cleanPackages.length === 1 ? "package" : "packages"}
+                    </span>
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Needs Review and Partially Verified items are not repeated here.
+                  </p>
+                </div>
+                <span className="text-slate-400 text-lg">
+                  {cleanCategoryOpen ? "▲" : "▼"}
+                </span>
+              </button>
 
-              {CATEGORY_PRIORITY.map((category) => {
-                const rows = cleanPackages.filter(
-                  (p) => getMainCategory(p) === category
-                );
+              {cleanCategoryOpen && (
+                <div className="border-t border-slate-200 p-5 bg-slate-50/30">
+                  {cleanPackages.length === 0 ? (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">
+                      No clean packages found.
+                    </div>
+                  ) : (
+                    CATEGORY_PRIORITY.map((category) => {
+                      const rows = cleanPackages.filter(
+                        (p) => getMainCategory(p) === category
+                      );
 
-                if (rows.length === 0) return null;
+                      if (rows.length === 0) return null;
 
-                return (
-                  <div key={category} className="mb-8">
-                    <h3 className="mb-3 text-base font-bold">
-                      {category} ({rows.length})
-                    </h3>
+                      return (
+                        <div key={category} className="mb-8 last:mb-0">
+                          <h3 className="mb-3 text-base font-bold">
+                            {category} ({rows.length})
+                          </h3>
 
-                    <PackageTable
-                      title=""
-                      description=""
-                      rows={rows}
-                      onOpen={openPackageDetail}
-                      compact
-                    />
-                  </div>
-                );
-              })}
+                          <PackageTable
+                            title=""
+                            description=""
+                            rows={rows}
+                            onOpen={openPackageDetail}
+                            compact
+                          />
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </section>
           </>
         )}
@@ -902,72 +912,96 @@ function ItemIdConsistencyTable({
   rows: PackageValidation[];
   onOpen: (packageKey: string) => void;
 }) {
+  const [isOpen, setIsOpen] = useState(false);
+
   return (
-    <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="mb-4">
-        <h2 className="text-lg font-semibold">ITEM-ID Consistency Review</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          These packages reuse the same ITEM-ID but have inconsistent FROM or real TO values.
-          Empty and NONE TO values are ignored for TO consistency.
-        </p>
-      </div>
-
-      {rows.length === 0 ? (
-        <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
-          No ITEM-ID consistency issues found.
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between p-5 text-left hover:bg-slate-50 transition-colors focus:outline-none"
+      >
+        <div>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            ITEM-ID Consistency Review
+            {rows.length > 0 ? (
+              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
+                {rows.length} {rows.length === 1 ? "issue" : "issues"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                Clean
+              </span>
+            )}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            These packages reuse the same ITEM-ID but have inconsistent FROM or real TO values.
+          </p>
         </div>
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                <th className="p-3">Package</th>
-                <th className="p-3">Status</th>
-                <th className="p-3">FROM Values</th>
-                <th className="p-3">Real TO Values</th>
-                <th className="p-3">Issues</th>
-                <th className="p-3">Affected Markups</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => {
-                const consistency = row.item_id_consistency;
+        <span className="text-slate-400 text-lg">
+          {isOpen ? "▲" : "▼"}
+        </span>
+      </button>
 
-                return (
-                  <tr key={row.package_key} className="border-b align-top">
-                    <td className="p-3">
-                      <button
-                        onClick={() => onOpen(row.package_key)}
-                        className="text-left font-semibold text-blue-700 hover:underline"
-                      >
-                        {row.package_key}
-                      </button>
-                      <div className="text-xs text-slate-500">
-                        Source: {row.source} | Item: {row.item_id}
-                      </div>
-                    </td>
-                    <td className="p-3">
-                      <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
-                        needs_review
-                      </span>
-                    </td>
-                    <td className="p-3">
-                      <ListText items={consistency?.real_from_values || []} />
-                    </td>
-                    <td className="p-3">
-                      <ListText items={consistency?.real_to_values || []} />
-                    </td>
-                    <td className="p-3 text-red-700">
-                      <ListText items={consistency?.issues || []} />
-                    </td>
-                    <td className="p-3">
-                      {consistency?.affected_markups?.length || 0}
-                    </td>
+      {isOpen && (
+        <div className="border-t border-slate-200 p-5 bg-slate-50/30">
+          {rows.length === 0 ? (
+            <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+              No ITEM-ID consistency issues found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th className="p-3">Package</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">FROM Values</th>
+                    <th className="p-3">Real TO Values</th>
+                    <th className="p-3">Issues</th>
+                    <th className="p-3">Affected Markups</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {rows.map((row) => {
+                    const consistency = row.item_id_consistency;
+
+                    return (
+                      <tr key={row.package_key} className="border-b align-top">
+                        <td className="p-3">
+                          <button
+                            onClick={() => onOpen(row.package_key)}
+                            className="text-left font-semibold text-blue-700 hover:underline"
+                          >
+                            {row.package_key}
+                          </button>
+                          <div className="text-xs text-slate-500">
+                            Source: {row.source} | Item: {row.item_id}
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
+                            needs_review
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          <ListText items={consistency?.real_from_values || []} />
+                        </td>
+                        <td className="p-3">
+                          <ListText items={consistency?.real_to_values || []} />
+                        </td>
+                        <td className="p-3 text-red-700">
+                          <ListText items={consistency?.issues || []} />
+                        </td>
+                        <td className="p-3">
+                          {consistency?.affected_markups?.length || 0}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -981,64 +1015,88 @@ function SubjectMetadataConsistencyTable({
   rows: PackageValidation[];
   onOpen: (packageKey: string) => void;
 }) {
+  const [isOpen, setIsOpen] = useState(false);
+
   return (
-    <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="mb-4">
-        <h2 className="text-lg font-semibold">Subject Metadata Consistency Review</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Checks whether the visible Subject text matches structured XML fields like CONDUIT_TYPE,
-          CONDUIT_SIZE, CONDUCTOR_SIZES, and VOLTAGE.
-        </p>
-      </div>
-
-      {rows.length === 0 ? (
-        <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
-          No Subject Metadata consistency issues found.
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between p-5 text-left hover:bg-slate-50 transition-colors focus:outline-none"
+      >
+        <div>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            Subject Metadata Consistency Review
+            {rows.length > 0 ? (
+              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
+                {rows.length} {rows.length === 1 ? "issue" : "issues"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                Clean
+              </span>
+            )}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Checks whether the visible Subject text matches structured XML fields like CONDUIT_TYPE, CONDUIT_SIZE, and CONDUCTOR_SIZES.
+          </p>
         </div>
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                <th className="p-3">Package</th>
-                <th className="p-3">Status</th>
-                <th className="p-3">Issue Count</th>
-                <th className="p-3">Issues</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => {
-                const consistency = row.subject_metadata_consistency;
+        <span className="text-slate-400 text-lg">
+          {isOpen ? "▲" : "▼"}
+        </span>
+      </button>
 
-                return (
-                  <tr key={row.package_key} className="border-b align-top">
-                    <td className="p-3">
-                      <button
-                        onClick={() => onOpen(row.package_key)}
-                        className="text-left font-semibold text-blue-700 hover:underline"
-                      >
-                        {row.package_key}
-                      </button>
-                      <div className="text-xs text-slate-500">
-                        Source: {row.source} | Item: {row.item_id}
-                      </div>
-                    </td>
-                    <td className="p-3">
-                      <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
-                        needs_review
-                      </span>
-                    </td>
-                    <td className="p-3">
-                      {consistency?.issues?.length || 0}
-                    </td>
-                    <td className="p-3 text-red-700">
-                      <ListText items={consistency?.issues || []} />
-                    </td>
+      {isOpen && (
+        <div className="border-t border-slate-200 p-5 bg-slate-50/30">
+          {rows.length === 0 ? (
+            <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+              No Subject Metadata consistency issues found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th className="p-3">Package</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Issue Count</th>
+                    <th className="p-3">Issues</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {rows.map((row) => {
+                    const consistency = row.subject_metadata_consistency;
+
+                    return (
+                      <tr key={row.package_key} className="border-b align-top">
+                        <td className="p-3">
+                          <button
+                            onClick={() => onOpen(row.package_key)}
+                            className="text-left font-semibold text-blue-700 hover:underline"
+                          >
+                            {row.package_key}
+                          </button>
+                          <div className="text-xs text-slate-500">
+                            Source: {row.source} | Item: {row.item_id}
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
+                            needs_review
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          {consistency?.issues?.length || 0}
+                        </td>
+                        <td className="p-3 text-red-700">
+                          <ListText items={consistency?.issues || []} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -1052,127 +1110,72 @@ function WireIdSequenceTable({
   rows: PackageValidation[];
   onOpen: (packageKey: string) => void;
 }) {
+  const [isOpen, setIsOpen] = useState(false);
+
+  const totalIssuesCount = rows.reduce((acc, row) => {
+    const families = row.wire_id_sequence_consistency?.family_results?.filter(
+      (f) => f.status === "needs_review"
+    ) || [];
+    return acc + families.length;
+  }, 0);
+
   return (
-    <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="mb-4">
-        <h2 className="text-lg font-semibold">Wire ID Sequence Review</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Checks CATEGORY = WIRE subjects containing ID# numbers. Sequence must start at ID#0 and continue without missing or duplicate IDs per package and wire family.
-        </p>
-      </div>
-
-      {rows.length === 0 ? (
-        <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
-          No Wire ID sequence issues found.
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between p-5 text-left hover:bg-slate-50 transition-colors focus:outline-none"
+      >
+        <div>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            Wire ID Sequence Review
+            {totalIssuesCount > 0 ? (
+              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
+                {totalIssuesCount} {totalIssuesCount === 1 ? "issue" : "issues"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                Clean
+              </span>
+            )}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Checks WIRE subjects containing ID# numbers. Sequence must start at ID#0 and be continuous without missing or duplicates.
+          </p>
         </div>
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                <th className="p-3">Package</th>
-                <th className="p-3">Status</th>
-                <th className="p-3">Wire Family</th>
-                <th className="p-3">Actual IDs</th>
-                <th className="p-3">Expected IDs</th>
-                <th className="p-3">Issues</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.flatMap((row) => {
-                const families =
-                  row.wire_id_sequence_consistency?.family_results?.filter(
-                    (family) => family.status === "needs_review"
-                  ) || [];
+        <span className="text-slate-400 text-lg">
+          {isOpen ? "▲" : "▼"}
+        </span>
+      </button>
 
-                return families.map((family) => (
-                  <tr
-                    key={`${row.package_key}-${family.wire_family}`}
-                    className="border-b align-top"
-                  >
-                    <td className="p-3">
-                      <button
-                        onClick={() => onOpen(row.package_key)}
-                        className="text-left font-semibold text-blue-700 hover:underline"
-                      >
-                        {row.package_key}
-                      </button>
-                      <div className="text-xs text-slate-500">
-                        Source: {row.source} | Item: {row.item_id}
-                      </div>
-                    </td>
-                    <td className="p-3">
-                      <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
-                        needs_review
-                      </span>
-                    </td>
-                    <td className="p-3">{family.wire_family}</td>
-                    <td className="p-3">
-                      {family.actual_ids.map((id) => `ID#${id}`).join(", ")}
-                    </td>
-                    <td className="p-3">
-                      {family.expected_ids.map((id) => `ID#${id}`).join(", ")}
-                    </td>
-                    <td className="p-3 text-red-700">
-                      <ListText items={family.issues || []} />
-                    </td>
+      {isOpen && (
+        <div className="border-t border-slate-200 p-5 bg-slate-50/30">
+          {rows.length === 0 ? (
+            <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+              No Wire ID sequence issues found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th className="p-3">Package</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Wire Family</th>
+                    <th className="p-3">Actual IDs</th>
+                    <th className="p-3">Expected IDs</th>
+                    <th className="p-3">Issues</th>
                   </tr>
-                ));
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  );
-}
+                </thead>
+                <tbody>
+                  {rows.flatMap((row) => {
+                    const families =
+                      row.wire_id_sequence_consistency?.family_results?.filter(
+                        (family) => family.status === "needs_review"
+                      ) || [];
 
-function WirePhaseCircuitTable({
-  rows,
-  onOpen,
-}: {
-  rows: PackageValidation[];
-  onOpen: (packageKey: string) => void;
-}) {
-  return (
-    <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="mb-4">
-        <h2 className="text-lg font-semibold">Wire Phase Circuit Review</h2>
-        <p className="mt-1 text-sm text-slate-600">
-          Checks CATEGORY = WIRE subjects containing A+N, B+N, or C+N. Circuit numbers must follow the repeating pattern: 1,2=A+N; 3,4=B+N; 5,6=C+N.
-        </p>
-      </div>
-
-      {rows.length === 0 ? (
-        <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
-          No Wire Phase Circuit issues found.
-        </div>
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                <th className="p-3">Package</th>
-                <th className="p-3">Subject</th>
-                <th className="p-3">Subject Phase</th>
-                <th className="p-3">Circuit</th>
-                <th className="p-3">Expected Phase</th>
-                <th className="p-3">Issues</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.flatMap((row) => {
-                const failedMarkups =
-                  row.wire_phase_circuit_consistency?.checked_markups?.filter(
-                    (m) => m.status === "needs_review"
-                  ) || [];
-
-                return failedMarkups.flatMap((markup) =>
-                  markup.circuit_results
-                    .filter((result) => !result.match)
-                    .map((result) => (
+                    return families.map((family) => (
                       <tr
-                        key={`${row.package_key}-${markup.markup_index}-${result.circuit_number}`}
+                        key={`${row.package_key}-${family.wire_family}`}
                         className="border-b align-top"
                       >
                         <td className="p-3">
@@ -1186,19 +1189,142 @@ function WirePhaseCircuitTable({
                             Source: {row.source} | Item: {row.item_id}
                           </div>
                         </td>
-                        <td className="p-3">{markup.subject}</td>
-                        <td className="p-3 font-semibold">{result.subject_phase}</td>
-                        <td className="p-3">{result.circuit_number}</td>
-                        <td className="p-3 text-red-700">{result.expected_phase}</td>
+                        <td className="p-3">
+                          <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
+                            needs_review
+                          </span>
+                        </td>
+                        <td className="p-3">{family.wire_family}</td>
+                        <td className="p-3">
+                          {family.actual_ids.map((id) => `ID#${id}`).join(", ")}
+                        </td>
+                        <td className="p-3">
+                          {family.expected_ids.map((id) => `ID#${id}`).join(", ")}
+                        </td>
                         <td className="p-3 text-red-700">
-                          <ListText items={markup.issues || []} />
+                          <ListText items={family.issues || []} />
                         </td>
                       </tr>
-                    ))
-                );
-              })}
-            </tbody>
-          </table>
+                    ));
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function WirePhaseCircuitTable({
+  rows,
+  onOpen,
+}: {
+  rows: PackageValidation[];
+  onOpen: (packageKey: string) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+
+  const totalIssuesCount = rows.reduce((acc, row) => {
+    const failedMarkups =
+      row.wire_phase_circuit_consistency?.checked_markups?.filter(
+        (m) => m.status === "needs_review"
+      ) || [];
+    const badCircuits = failedMarkups.flatMap((m) =>
+      m.circuit_results.filter((res) => !res.match)
+    );
+    return acc + badCircuits.length;
+  }, 0);
+
+  return (
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between p-5 text-left hover:bg-slate-50 transition-colors focus:outline-none"
+      >
+        <div>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            Wire Phase Circuit Review
+            {totalIssuesCount > 0 ? (
+              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
+                {totalIssuesCount} {totalIssuesCount === 1 ? "issue" : "issues"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                Clean
+              </span>
+            )}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Checks WIRE subjects containing A+N, B+N, or C+N. Circuit numbers must follow the repeating pattern: 1,2=A+N; 3,4=B+N; 5,6=C+N.
+          </p>
+        </div>
+        <span className="text-slate-400 text-lg">
+          {isOpen ? "▲" : "▼"}
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className="border-t border-slate-200 p-5 bg-slate-50/30">
+          {rows.length === 0 ? (
+            <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+              No Wire Phase Circuit issues found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th className="p-3">Package</th>
+                    <th className="p-3">Subject</th>
+                    <th className="p-3">Subject Phase</th>
+                    <th className="p-3">Circuit</th>
+                    <th className="p-3">Expected Phase</th>
+                    <th className="p-3">Issues</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.flatMap((row) => {
+                    const failedMarkups =
+                      row.wire_phase_circuit_consistency?.checked_markups?.filter(
+                        (m) => m.status === "needs_review"
+                      ) || [];
+
+                    return failedMarkups.flatMap((markup) =>
+                      markup.circuit_results
+                        .filter((result) => !result.match)
+                        .map((result) => (
+                          <tr
+                            key={`${row.package_key}-${markup.markup_index}-${result.circuit_number}`}
+                            className="border-b align-top"
+                          >
+                            <td className="p-3">
+                              <button
+                                onClick={() => onOpen(row.package_key)}
+                                className="text-left font-semibold text-blue-700 hover:underline"
+                              >
+                                {row.package_key}
+                              </button>
+                              <div className="text-xs text-slate-500">
+                                Source: {row.source} | Item: {row.item_id}
+                              </div>
+                            </td>
+                            <td className="p-3">{markup.subject}</td>
+                            <td className="p-3 font-semibold">{result.subject_phase}</td>
+                            <td className="p-3">{result.circuit_number}</td>
+                            <td className="p-3 text-red-700">{result.expected_phase}</td>
+                            <td className="p-3 text-red-700">
+                              <ListText items={markup.issues || []} />
+                            </td>
+                          </tr>
+                        ))
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -1218,87 +1344,179 @@ function PackageTable({
   onOpen: (packageKey: string) => void;
   compact?: boolean;
 }) {
-  return (
-    <section
-      className={
-        compact
-          ? "mb-0"
-          : "mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-      }
-    >
-      {!compact && (
-        <div className="mb-4">
-          <h2 className="text-lg font-semibold">{title}</h2>
-          <p className="mt-1 text-sm text-slate-600">{description}</p>
-        </div>
-      )}
+  const [isOpen, setIsOpen] = useState(false);
 
-      {rows.length === 0 ? (
-        <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">
-          No packages found.
-        </div>
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-                <th className="p-3">Package</th>
-                <th className="p-3">Main Category</th>
-                <th className="p-3">Class Name</th>
-                <th className="p-3">Status</th>
-                <th className="p-3">Green</th>
-                <th className="p-3">Conduit Circuits</th>
-                <th className="p-3">Wire/Callout Circuits</th>
-                <th className="p-3">Missing</th>
-                <th className="p-3">Extra</th>
-                <th className="p-3">Issues</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.package_key} className="border-b align-top">
-                  <td className="p-3">
-                    <button
-                      onClick={() => onOpen(row.package_key)}
-                      className="text-left font-semibold text-blue-700 hover:underline"
-                    >
-                      {row.package_key}
-                    </button>
-                    <div className="text-xs text-slate-500">
-                      Source: {row.source} | Item: {row.item_id}
-                    </div>
-                  </td>
-                  <td className="p-3 font-semibold">{getMainCategory(row)}</td>
-                  <td className="p-3">{getClassName(row)}</td>
-                  <td className="p-3">
-                    <StatusBadge status={row.status} />
-                  </td>
-                  <td className="p-3">
-                    {row.green_present ? (
-                      <span className="font-semibold text-green-700">Yes</span>
-                    ) : (
-                      <span className="font-semibold text-red-700">No</span>
-                    )}
-                  </td>
-                  <td className="p-3">
-                    <ListText items={row.conduit_circuits} />
-                  </td>
-                  <td className="p-3">
-                    <ListText items={row.wire_callout_circuits} />
-                  </td>
-                  <td className="p-3 text-red-700">
-                    <ListText items={row.missing_from_related} />
-                  </td>
-                  <td className="p-3 text-red-700">
-                    <ListText items={row.extra_in_related} />
-                  </td>
-                  <td className="p-3 text-red-700">
-                    <ListText items={row.issues} />
-                  </td>
+  if (compact) {
+    return (
+      <section className="mb-0">
+        {rows.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">
+            No packages found.
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                  <th className="p-3">Package</th>
+                  <th className="p-3">Main Category</th>
+                  <th className="p-3">Class Name</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3">Green</th>
+                  <th className="p-3">Conduit Circuits</th>
+                  <th className="p-3">Wire/Callout Circuits</th>
+                  <th className="p-3">Missing</th>
+                  <th className="p-3">Extra</th>
+                  <th className="p-3">Issues</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.package_key} className="border-b align-top">
+                    <td className="p-3">
+                      <button
+                        onClick={() => onOpen(row.package_key)}
+                        className="text-left font-semibold text-blue-700 hover:underline"
+                      >
+                        {row.package_key}
+                      </button>
+                      <div className="text-xs text-slate-500">
+                        Source: {row.source} | Item: {row.item_id}
+                      </div>
+                    </td>
+                    <td className="p-3 font-semibold">{getMainCategory(row)}</td>
+                    <td className="p-3">{getClassName(row)}</td>
+                    <td className="p-3">
+                      <StatusBadge status={row.status} />
+                    </td>
+                    <td className="p-3">
+                      {row.green_present ? (
+                        <span className="font-semibold text-green-700">Yes</span>
+                      ) : (
+                        <span className="font-semibold text-red-700">No</span>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      <ListText items={row.conduit_circuits} />
+                    </td>
+                    <td className="p-3">
+                      <ListText items={row.wire_callout_circuits} />
+                    </td>
+                    <td className="p-3 text-red-700">
+                      <ListText items={row.missing_from_related} />
+                    </td>
+                    <td className="p-3 text-red-700">
+                      <ListText items={row.extra_in_related} />
+                    </td>
+                    <td className="p-3 text-red-700">
+                      <ListText items={row.issues} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  return (
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between p-5 text-left hover:bg-slate-50 transition-colors focus:outline-none"
+      >
+        <div>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            {title}
+            {rows.length > 0 ? (
+              <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-800">
+                {rows.length} {rows.length === 1 ? "package" : "packages"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-800">
+                0 packages
+              </span>
+            )}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">{description}</p>
+        </div>
+        <span className="text-slate-400 text-lg">
+          {isOpen ? "▲" : "▼"}
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className="border-t border-slate-200 p-5 bg-slate-50/30">
+          {rows.length === 0 ? (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">
+              No packages found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th className="p-3">Package</th>
+                    <th className="p-3">Main Category</th>
+                    <th className="p-3">Class Name</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Green</th>
+                    <th className="p-3">Conduit Circuits</th>
+                    <th className="p-3">Wire/Callout Circuits</th>
+                    <th className="p-3">Missing</th>
+                    <th className="p-3">Extra</th>
+                    <th className="p-3">Issues</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.package_key} className="border-b align-top">
+                      <td className="p-3">
+                        <button
+                          onClick={() => onOpen(row.package_key)}
+                          className="text-left font-semibold text-blue-700 hover:underline"
+                        >
+                          {row.package_key}
+                        </button>
+                        <div className="text-xs text-slate-500">
+                          Source: {row.source} | Item: {row.item_id}
+                        </div>
+                      </td>
+                      <td className="p-3 font-semibold">{getMainCategory(row)}</td>
+                      <td className="p-3">{getClassName(row)}</td>
+                      <td className="p-3">
+                        <StatusBadge status={row.status} />
+                      </td>
+                      <td className="p-3">
+                        {row.green_present ? (
+                          <span className="font-semibold text-green-700">Yes</span>
+                        ) : (
+                          <span className="font-semibold text-red-700">No</span>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        <ListText items={row.conduit_circuits} />
+                      </td>
+                      <td className="p-3">
+                        <ListText items={row.wire_callout_circuits} />
+                      </td>
+                      <td className="p-3 text-red-700">
+                        <ListText items={row.missing_from_related} />
+                      </td>
+                      <td className="p-3 text-red-700">
+                        <ListText items={row.extra_in_related} />
+                      </td>
+                      <td className="p-3 text-red-700">
+                        <ListText items={row.issues} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </section>

@@ -782,8 +782,8 @@ def validate_subject_metadata_for_markup(markup):
             normalize_metadata_text(xml_type).upper(),
         )
 
-    # WIRE only
-    elif category == "WIRE":
+    # WIRE and MC CABLE
+    elif category in ["WIRE", "MC CABLE"]:
         subject_awg = extract_awg_from_subject(subject)
         xml_awg = markup.get("conductor_sizes") or ""
         add_check(
@@ -950,7 +950,7 @@ def apply_wire_id_sequence_validation(item_packages, validation_report):
             category = (m.get("category") or "").upper().strip()
             subject = m.get("subject") or ""
 
-            if category != "WIRE":
+            if category not in ["WIRE", "MC CABLE"]:
                 continue
 
             wire_id = extract_wire_id_number(subject)
@@ -1141,7 +1141,7 @@ def apply_wire_phase_circuit_validation(item_packages, validation_report):
         for m in package.get("markups", []):
             category = (m.get("category") or "").upper().strip()
 
-            if category != "WIRE":
+            if category not in ["WIRE", "MC CABLE"]:
                 continue
 
             subject = m.get("subject") or ""
