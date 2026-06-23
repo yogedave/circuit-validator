@@ -582,6 +582,9 @@ export default function Home() {
       setPreflightWarning(null);
       setProjectId(data.project_id);
       setSummary(data.summary);
+      if (typeof window !== "undefined") {
+        localStorage.setItem("active_project_id", data.project_id);
+      }
 
       const packages = await fetchAllPackages(data.project_id);
       setAllPackages(packages);

@@ -925,6 +925,97 @@ type ConductorRow = {
   customDiameter: string;
 };
 
+function parseWireSubject(subject: string) {
+  const subjUpper = (subject || "").toUpperCase();
+
+  let size = "";
+  let count = 1;
+
+  const kcmilMatch = subjUpper.match(/(\d+)\s*KCMIL/i);
+  if (kcmilMatch) {
+    size = `${kcmilMatch[1]} kcmil`;
+  } else {
+    // Match standard branch sizes (14/2, 12/3, 10/2, etc.)
+    const awgMatch = subjUpper.match(/#(14|12|10|8|6|4|3|2|1)\/(\d+)/);
+    if (awgMatch) {
+      size = `${awgMatch[1]} STR`;
+      count = parseInt(awgMatch[2]) || 1;
+    } else {
+      // Match ought sizes (1/0, 2/0, etc.) or single wires (#8, #10)
+      const singleAwgMatch = subjUpper.match(/#(\d+\/\d+|\d+)/);
+      if (singleAwgMatch) {
+        const rawNum = singleAwgMatch[1];
+        if (rawNum.includes("/")) {
+          size = `${rawNum} STR`;
+        } else {
+          const isSol = subjUpper.includes("SOL");
+          size = `${rawNum} ${isSol ? "SOL" : "STR"}`;
+        }
+      }
+    }
+  }
+
+  // Default wireType is "Copper THHN"
+  let wireType = "Copper THHN";
+  if (subjUpper.includes("XHHW")) {
+    wireType = "Copper XHHW";
+  } else if (subjUpper.includes("RHH") || subjUpper.includes("USE")) {
+    wireType = "Copper RHH-USE";
+  }
+
+  // Aluminum detection
+  if (subjUpper.includes("AL ") || subjUpper.includes("ALUMINUM")) {
+    if (wireType === "Copper THHN") wireType = "Aluminum THHN";
+    else if (wireType === "Copper XHHW") wireType = "Aluminum XHHW";
+    else if (wireType === "Copper RHH-USE") wireType = "Aluminum RHH-USE";
+  }
+
+  return { size, count, wireType };
+}
+
+function getWireSizeNumericalValue(sizeStr: string): number {
+  const size = sizeStr.split(" ")[0] || "";
+  const sizeMap: Record<string, number> = {
+    "14": 1,
+    "12": 2,
+    "10": 3,
+    "8": 4,
+    "6": 5,
+    "4": 6,
+    "3": 7,
+    "2": 8,
+    "1": 9,
+    "1/0": 10,
+    "2/0": 11,
+    "3/0": 12,
+    "4/0": 13,
+    "250": 14,
+    "300": 15,
+    "350": 16,
+    "400": 17,
+    "500": 18,
+    "600": 19,
+    "700": 20,
+    "750": 21,
+    "800": 22,
+    "900": 23,
+    "1000": 24,
+  };
+  return sizeMap[size] || 0;
+}
+
+function getNECGroundSize(largestPhaseSize: string): string {
+  const size = largestPhaseSize.split(" ")[0] || "";
+  if (size === "14") return "14 STR";
+  if (size === "12") return "12 STR";
+  if (size === "10") return "10 STR";
+  if (size === "8") return "10 STR";
+  if (["6", "4", "3", "2", "1"].includes(size)) return "10 STR";
+  if (["1/0", "2/0"].includes(size)) return "6 STR";
+  if (["3/0", "4/0", "250"].includes(size)) return "4 STR";
+  return "3 STR";
+}
+
 export default function ConduitCalculator() {
   const [activeTab, setActiveTab] = useState<"NEC" | "UTILITY">("NEC");
   const [conduitType, setConduitType] = useState<string>("EMT");
@@ -947,6 +1038,9 @@ export default function ConduitCalculator() {
   } | null>(null);
 
   const [nextRowId, setNextRowId] = useState(2);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [projectPackages, setProjectPackages] = useState<any[]>([]);
+  const [loadingProject, setLoadingProject] = useState<boolean>(false);
 
   // Available sizes for the selected conduit type
   const availableConduitSizes = useMemo(() => {
@@ -1112,6 +1206,189 @@ export default function ConduitCalculator() {
   useEffect(() => {
     calculateFill();
   }, [activeTab, conduitType, conduitSize, rows]);
+
+  // Load active project packages from localStorage
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const savedId = localStorage.getItem("active_project_id");
+      if (savedId) {
+        setActiveProjectId(savedId);
+        setLoadingProject(true);
+        const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+        fetch(`${API_BASE_URL}/api/projects/${savedId}/packages`)
+          .then((res) => {
+            if (!res.ok) throw new Error("Failed to load packages");
+            return res.json();
+          })
+          .then((data) => {
+            setProjectPackages(data.packages || []);
+          })
+          .catch((err) => {
+            console.error("Failed to load project packages:", err);
+          })
+          .finally(() => {
+            setLoadingProject(false);
+          });
+      }
+    }
+  }, []);
+
+  // Parse and calculate conduit fills for active project packages
+  const conduitFills = useMemo(() => {
+    if (projectPackages.length === 0) return [];
+
+    return projectPackages
+      .filter((p: any) => p.package_type === "conduit_package")
+      .map((p: any) => {
+        // 1. Find conduit markup
+        const conduitMarkup = p.markups?.find((m: any) => m.role === "conduit");
+        if (!conduitMarkup) return null;
+
+        // Parse conduit size and type
+        let size = (conduitMarkup.conduit_size || "").trim();
+        // Normalize size (replace spaces with hyphens: "1 1/4" -> "1-1/4")
+        size = size.replace(/\s+/g, "-");
+
+        let type = (conduitMarkup.conduit_type || "").trim().toUpperCase();
+        let conduitTypeKey = "EMT"; // Default
+        if (type.includes("PVC")) {
+          conduitTypeKey = "PVC Sch 40 & HDPE";
+        } else if (type.includes("EMT")) {
+          conduitTypeKey = "EMT";
+        } else if (type.includes("RMC") || type.includes("GRC")) {
+          conduitTypeKey = "RMC (GRC)";
+        } else if (type.includes("IMC")) {
+          conduitTypeKey = "IMC";
+        } else if (type.includes("FMC")) {
+          conduitTypeKey = "Flex FMC";
+        }
+
+        const conduitInfo = CONDUIT_DATA[activeTab]?.[conduitTypeKey]?.[size];
+        const conduitArea = conduitInfo ? Math.PI * Math.pow(conduitInfo.insideDiameter / 2, 2) : 0;
+
+        // 2. Parse wire/mc_cable markups
+        const wireMarkups = p.markups?.filter(
+          (m: any) => m.role === "wire" || m.role === "mc_cable"
+        ) || [];
+
+        const parsedConductors: Array<{
+          wireType: string;
+          size: string;
+          count: number;
+          label: string;
+          diameter: number;
+          area: number;
+        }> = [];
+
+        // Track largest phase wire to size unlabeled ground wires
+        let largestPhaseSizeNum = 0;
+        let largestPhaseSizeStr = "12 STR"; // Default/fallback
+
+        // First pass: parse phase wires
+        wireMarkups.forEach((m: any) => {
+          const subject = m.subject || "";
+          if (subject.toUpperCase().includes("GREEN")) return; // Skip grounds for second pass
+
+          const parsed = parseWireSubject(subject);
+          if (parsed.size) {
+            const specs = WIRE_DATA[activeTab]?.[parsed.wireType]?.[parsed.size];
+            if (specs) {
+              parsedConductors.push({
+                wireType: parsed.wireType,
+                size: parsed.size,
+                count: parsed.count,
+                label: `${parsed.count} x ${parsed.size} ${parsed.wireType.replace("Copper ", "").replace("Aluminum ", "")}`,
+                diameter: specs.diameter,
+                area: specs.area,
+              });
+
+              const sizeNum = getWireSizeNumericalValue(parsed.size);
+              if (sizeNum > largestPhaseSizeNum) {
+                largestPhaseSizeNum = sizeNum;
+                largestPhaseSizeStr = parsed.size;
+              }
+            }
+          }
+        });
+
+        // Second pass: parse ground wires
+        wireMarkups.forEach((m: any) => {
+          const subject = m.subject || "";
+          if (!subject.toUpperCase().includes("GREEN")) return;
+
+          let parsed = parseWireSubject(subject);
+          // If ground wire has no size labeled, size it using NEC Table 250.122 based on largestPhaseSizeStr
+          if (!parsed.size) {
+            const derivedSize = getNECGroundSize(largestPhaseSizeStr);
+            parsed.size = derivedSize;
+          }
+
+          const specs = WIRE_DATA[activeTab]?.[parsed.wireType]?.[parsed.size];
+          if (specs) {
+            parsedConductors.push({
+              wireType: parsed.wireType,
+              size: parsed.size,
+              count: parsed.count,
+              label: `${parsed.count} x ${parsed.size} ${parsed.wireType.replace("Copper ", "").replace("Aluminum ", "")} (Ground)`,
+              diameter: specs.diameter,
+              area: specs.area,
+            });
+          }
+        });
+
+        // 3. Calculate totals
+        let totalWireCount = 0;
+        let totalWireArea = 0;
+        parsedConductors.forEach((cond) => {
+          totalWireCount += cond.count;
+          totalWireArea += cond.area * cond.count;
+        });
+
+        let maxAllowedPercent = 40;
+        if (activeTab === "NEC") {
+          if (totalWireCount === 1) maxAllowedPercent = 53;
+          else if (totalWireCount === 2) maxAllowedPercent = 31;
+          else maxAllowedPercent = 40;
+        } else {
+          maxAllowedPercent = 60;
+        }
+
+        const fillPercent = conduitArea > 0 ? (totalWireArea / conduitArea) * 100 : 0;
+        const compliant = fillPercent <= maxAllowedPercent;
+
+        return {
+          packageKey: p.package_key,
+          conduitTypeKey,
+          conduitSizeNormalized: size,
+          conduitDisplay: `${conduitMarkup.conduit_size || size} ${conduitTypeKey}`,
+          conductorsList: parsedConductors,
+          conductorsDisplay: parsedConductors.map((c) => c.label).join(", ") || "No conductors",
+          totalWireCount,
+          fillPercent,
+          maxAllowedPercent,
+          compliant,
+        };
+      })
+      .filter((item) => item !== null);
+  }, [projectPackages, activeTab]);
+
+  const handleLoadPackage = (item: any) => {
+    // Set conduit details
+    setConduitType(item.conduitTypeKey);
+    setConduitSize(item.conduitSizeNormalized);
+
+    // Map conductors to rows
+    const newRows = item.conductorsList.map((cond: any, i: number) => ({
+      id: i + 1,
+      wireType: cond.wireType,
+      size: cond.size,
+      count: cond.count.toString(),
+      customDiameter: "",
+    }));
+
+    setRows(newRows);
+    setNextRowId(newRows.length + 1);
+  };
 
   return (
     <main className="min-h-screen bg-[#F0F2F5] p-6 text-slate-800 font-sans">
@@ -1469,6 +1746,92 @@ export default function ConduitCalculator() {
             )}
           </div>
         </div>
+
+        {/* Uploaded Project Conduit Fill Review */}
+        {activeProjectId && (
+          <div className="mt-8 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden p-6">
+            <h2 className="text-xl font-bold text-slate-900 mb-2 flex items-center gap-2">
+              📂 Active Project Conduit Fill Review
+              <span className="text-xs font-mono font-medium rounded-full bg-slate-100 px-3 py-1 text-slate-600">
+                {activeProjectId}
+              </span>
+            </h2>
+            <p className="text-sm text-slate-500 mb-6">
+              Below are the parsed conduits from your uploaded XML file. Calculations update dynamically based on the selected standard tab (NEC or UTILITY).
+            </p>
+
+            {/* Assumptions and Defaults Card */}
+            <div className="mb-6 rounded-lg bg-slate-50 border border-slate-200 p-4 text-xs text-slate-600 space-y-2">
+              <h3 className="font-bold text-slate-700 uppercase tracking-wide text-[10px]">Calculation Assumptions & Defaults</h3>
+              <ul className="list-disc pl-4 space-y-1">
+                <li><strong>Wire Insulation</strong>: Defaults to <strong>Copper THHN</strong> unless the subject contains `XHHW` or `RHH-USE`.</li>
+                <li><strong>Wire Material</strong>: Defaults to <strong>Copper</strong> unless the subject contains `AL` or `ALUMINUM`.</li>
+                <li><strong>Unlabeled Grounds</strong>: If the green ground wire has no size labeled, its size is derived using <strong>NEC Table 250.122</strong> based on the largest phase wire in that conduit.</li>
+                <li><strong>Conduit Type</strong>: `PVC` defaults to <strong>PVC Sch 40 & HDPE</strong>.</li>
+              </ul>
+            </div>
+
+            {loadingProject ? (
+              <div className="text-center py-8 text-slate-500 text-sm">
+                Loading project packages...
+              </div>
+            ) : conduitFills.length === 0 ? (
+              <div className="text-center py-8 text-slate-500 text-sm border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+                No conduit packages found in this project.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-500">
+                      <th className="p-3">Package / ITEM-ID</th>
+                      <th className="p-3">Conduit</th>
+                      <th className="p-3">Conductors Summary</th>
+                      <th className="p-3 text-center">Wires</th>
+                      <th className="p-3 text-right">Calculated Fill %</th>
+                      <th className="p-3 text-center">Status</th>
+                      <th className="p-3 text-center">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {conduitFills.map((item: any) => (
+                      <tr key={item.packageKey} className="border-b hover:bg-slate-50/50 transition">
+                        <td className="p-3 font-semibold text-slate-700">{item.packageKey}</td>
+                        <td className="p-3 font-medium text-slate-600">{item.conduitDisplay}</td>
+                        <td className="p-3 text-slate-500 max-w-xs truncate" title={item.conductorsDisplay}>
+                          {item.conductorsDisplay}
+                        </td>
+                        <td className="p-3 text-center text-slate-600 font-medium">{item.totalWireCount}</td>
+                        <td className="p-3 text-right font-mono font-semibold text-slate-700">
+                          {item.fillPercent.toFixed(1)}% / {item.maxAllowedPercent}%
+                        </td>
+                        <td className="p-3 text-center">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                              item.compliant
+                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                : "bg-red-50 text-red-700 border border-red-200"
+                            }`}
+                          >
+                            {item.compliant ? "Pass" : "Fail"}
+                          </span>
+                        </td>
+                        <td className="p-3 text-center">
+                          <button
+                            onClick={() => handleLoadPackage(item)}
+                            className="rounded bg-[#8C6D58] hover:bg-[#7D5F4A] text-white px-3 py-1.5 text-xs font-bold shadow-sm transition"
+                          >
+                            Load to Calculator
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </main>
   );
