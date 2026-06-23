@@ -228,6 +228,34 @@ def has_subject_keyword(package, keyword):
     return False
 
 
+def check_green_present(package, conduit_circuits):
+    """
+    Check if a GREEN ground wire exists in the package and matches the conduit circuits.
+    Under Option A (Strict Match), at least one green ground wire's circuits
+    must be exactly identical to the conduit's circuits.
+    """
+    green_markups = []
+    for m in package.get("markups", []):
+        subject = (m.get("subject") or "").upper()
+        if "GREEN" in subject:
+            green_markups.append(m)
+
+    if not green_markups:
+        return False
+
+    # If conduit has no circuits, any green wire is accepted
+    if not conduit_circuits:
+        return True
+
+    sorted_conduit = sorted(conduit_circuits)
+    for gm in green_markups:
+        gm_circuits = gm.get("circuit_groups") or []
+        if sorted(gm_circuits) == sorted_conduit:
+            return True
+
+    return False
+
+
 def get_subjects_by_role(package, roles):
     subjects = []
 
@@ -263,7 +291,7 @@ def validate_package(package):
         if c not in conduit_circuits
     ]
 
-    green_present = has_subject_keyword(package, "GREEN")
+    green_present = check_green_present(package, conduit_circuits)
 
     issues = []
 
@@ -1151,31 +1179,49 @@ def apply_wire_phase_circuit_validation(item_packages, validation_report):
                 continue
 
             circuit_raw = m.get("circuit_number_raw") or ""
-            circuit_numbers = extract_numeric_circuits_from_text(circuit_raw)
+            groups = m.get("circuit_groups") or []
+            if not groups and circuit_raw:
+                groups = [circuit_raw]
 
-            if not circuit_numbers:
+            if not groups:
                 continue
 
             circuit_results = []
             markup_issues = []
+            all_circuit_numbers = []
 
-            for circuit_number in circuit_numbers:
-                expected_phase = expected_phase_for_circuit_number(circuit_number)
-                match = subject_phase == expected_phase
+            for group in groups:
+                group_circuits = extract_numeric_circuits_from_text(group)
+                if not group_circuits:
+                    continue
 
-                result = {
-                    "circuit_number": circuit_number,
-                    "subject_phase": subject_phase,
-                    "expected_phase": expected_phase,
-                    "match": match,
-                }
+                all_circuit_numbers.extend(group_circuits)
+                group_matches = []
+                group_results = []
 
-                circuit_results.append(result)
+                for circuit_number in group_circuits:
+                    expected_phase = expected_phase_for_circuit_number(circuit_number)
+                    match = subject_phase == expected_phase
+                    group_matches.append(match)
 
-                if not match:
+                    group_results.append({
+                        "circuit_number": circuit_number,
+                        "subject_phase": subject_phase,
+                        "expected_phase": expected_phase,
+                        "match": match,
+                    })
+
+                circuit_results.extend(group_results)
+
+                # If none of the circuits in the group match the subject phase, report an issue for the group
+                if not any(group_matches):
+                    circuits_str = ", ".join(map(str, group_circuits))
                     markup_issues.append(
-                        f"Subject phase {subject_phase} does not match circuit {circuit_number}. Circuit {circuit_number} maps to {expected_phase}."
+                        f"Subject phase {subject_phase} does not match grouped circuit ({circuits_str})."
                     )
+
+            if not circuit_results:
+                continue
 
             status = "needs_review" if markup_issues else "verified"
 
@@ -1188,7 +1234,7 @@ def apply_wire_phase_circuit_validation(item_packages, validation_report):
                 "subject": subject,
                 "subject_phase": subject_phase,
                 "circuit_number_raw": circuit_raw,
-                "circuit_numbers": circuit_numbers,
+                "circuit_numbers": all_circuit_numbers,
                 "circuit_results": circuit_results,
                 "issues": markup_issues,
                 "from": m.get("from"),
