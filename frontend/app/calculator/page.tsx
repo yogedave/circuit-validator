@@ -1016,6 +1016,151 @@ function getNECGroundSize(largestPhaseSize: string): string {
   return "3 STR";
 }
 
+function calculatePackageFillForTab(p: any, tab: "NEC" | "UTILITY") {
+  // 1. Find conduit markup
+  const conduitMarkup = p.markups?.find((m: any) => m.role === "conduit");
+  if (!conduitMarkup) return null;
+
+  // Parse conduit size and type
+  let size = (conduitMarkup.conduit_size || "").trim();
+  size = size.replace(/\s+/g, "-");
+
+  let type = (conduitMarkup.conduit_type || "").trim().toUpperCase();
+  let conduitTypeKey = "EMT"; // Default
+  if (type.includes("PVC")) {
+    conduitTypeKey = "PVC Sch 40 & HDPE";
+  } else if (type.includes("EMT")) {
+    conduitTypeKey = "EMT";
+  } else if (type.includes("RMC") || type.includes("GRC")) {
+    conduitTypeKey = "RMC (GRC)";
+  } else if (type.includes("IMC")) {
+    conduitTypeKey = "IMC";
+  } else if (type.includes("FMC")) {
+    conduitTypeKey = "Flex FMC";
+  }
+
+  // Lookup in specified tab, fallback to other tab
+  let conduitInfo = CONDUIT_DATA[tab]?.[conduitTypeKey]?.[size];
+  if (!conduitInfo) {
+    const otherTab = tab === "NEC" ? "UTILITY" : "NEC";
+    conduitInfo = CONDUIT_DATA[otherTab]?.[conduitTypeKey]?.[size];
+  }
+
+  const conduitArea = conduitInfo ? Math.PI * Math.pow(conduitInfo.insideDiameter / 2, 2) : 0;
+
+  // 2. Parse wire/mc_cable markups
+  const wireMarkups = p.markups?.filter(
+    (m: any) => m.role === "wire" || m.role === "mc_cable"
+  ) || [];
+
+  const parsedConductors: Array<{
+    wireType: string;
+    size: string;
+    count: number;
+    label: string;
+    diameter: number;
+    area: number;
+  }> = [];
+
+  let largestPhaseSizeNum = 0;
+  let largestPhaseSizeStr = "12 STR"; // Default/fallback
+
+  // First pass: phase wires
+  wireMarkups.forEach((m: any) => {
+    const subject = m.subject || "";
+    if (subject.toUpperCase().includes("GREEN")) return;
+
+    const parsed = parseWireSubject(subject);
+    if (parsed.size) {
+      // Lookup wire specs in specified tab, fallback to other tab
+      let specs = WIRE_DATA[tab]?.[parsed.wireType]?.[parsed.size];
+      if (!specs) {
+        const otherTab = tab === "NEC" ? "UTILITY" : "NEC";
+        specs = WIRE_DATA[otherTab]?.[parsed.wireType]?.[parsed.size];
+      }
+
+      if (specs) {
+        parsedConductors.push({
+          wireType: parsed.wireType,
+          size: parsed.size,
+          count: parsed.count,
+          label: `${parsed.count} x ${parsed.size} ${parsed.wireType.replace("Copper ", "").replace("Aluminum ", "")}`,
+          diameter: specs.diameter,
+          area: specs.area,
+        });
+
+        const sizeNum = getWireSizeNumericalValue(parsed.size);
+        if (sizeNum > largestPhaseSizeNum) {
+          largestPhaseSizeNum = sizeNum;
+          largestPhaseSizeStr = parsed.size;
+        }
+      }
+    }
+  });
+
+  // Second pass: ground wires
+  wireMarkups.forEach((m: any) => {
+    const subject = m.subject || "";
+    if (!subject.toUpperCase().includes("GREEN")) return;
+
+    let parsed = parseWireSubject(subject);
+    if (!parsed.size) {
+      parsed.size = getNECGroundSize(largestPhaseSizeStr);
+    }
+
+    // Lookup ground specs in specified tab, fallback to other tab
+    let specs = WIRE_DATA[tab]?.[parsed.wireType]?.[parsed.size];
+    if (!specs) {
+      const otherTab = tab === "NEC" ? "UTILITY" : "NEC";
+      specs = WIRE_DATA[otherTab]?.[parsed.wireType]?.[parsed.size];
+    }
+
+    if (specs) {
+      parsedConductors.push({
+        wireType: parsed.wireType,
+        size: parsed.size,
+        count: parsed.count,
+        label: `${parsed.count} x ${parsed.size} ${parsed.wireType.replace("Copper ", "").replace("Aluminum ", "")} (Ground)`,
+        diameter: specs.diameter,
+        area: specs.area,
+      });
+    }
+  });
+
+  // 3. Totals
+  let totalWireCount = 0;
+  let totalWireArea = 0;
+  parsedConductors.forEach((cond) => {
+    totalWireCount += cond.count;
+    totalWireArea += cond.area * cond.count;
+  });
+
+  let maxAllowedPercent = 40;
+  if (tab === "NEC") {
+    if (totalWireCount === 1) maxAllowedPercent = 53;
+    else if (totalWireCount === 2) maxAllowedPercent = 31;
+    else maxAllowedPercent = 40;
+  } else {
+    maxAllowedPercent = 60;
+  }
+
+  const fillPercent = conduitArea > 0 ? (totalWireArea / conduitArea) * 100 : 0;
+  const compliant = fillPercent <= maxAllowedPercent;
+
+  return {
+    conduitTypeKey,
+    conduitSizeNormalized: size,
+    conduitDisplay: `${conduitMarkup.conduit_size || size} ${conduitTypeKey}`,
+    conductorsList: parsedConductors,
+    conductorsDisplay: parsedConductors.map((c) => c.label).join(", ") || "No conductors",
+    totalWireCount,
+    fillPercent,
+    maxAllowedPercent,
+    compliant,
+    conduitArea,
+  };
+}
+
 export default function ConduitCalculator() {
   const [activeTab, setActiveTab] = useState<"NEC" | "UTILITY">("NEC");
   const [conduitType, setConduitType] = useState<string>("EMT");
@@ -1215,7 +1360,7 @@ export default function ConduitCalculator() {
         setActiveProjectId(savedId);
         setLoadingProject(true);
         const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-        fetch(`${API_BASE_URL}/api/projects/${savedId}/packages`)
+        fetch(`${API_BASE_URL}/api/projects/${savedId}/item-packages`)
           .then((res) => {
             if (!res.ok) throw new Error("Failed to load packages");
             return res.json();
@@ -1240,139 +1385,48 @@ export default function ConduitCalculator() {
     return projectPackages
       .filter((p: any) => p.package_type === "conduit_package")
       .map((p: any) => {
-        // 1. Find conduit markup
-        const conduitMarkup = p.markups?.find((m: any) => m.role === "conduit");
-        if (!conduitMarkup) return null;
+        const necResult = calculatePackageFillForTab(p, "NEC");
+        const utilityResult = calculatePackageFillForTab(p, "UTILITY");
 
-        // Parse conduit size and type
-        let size = (conduitMarkup.conduit_size || "").trim();
-        // Normalize size (replace spaces with hyphens: "1 1/4" -> "1-1/4")
-        size = size.replace(/\s+/g, "-");
-
-        let type = (conduitMarkup.conduit_type || "").trim().toUpperCase();
-        let conduitTypeKey = "EMT"; // Default
-        if (type.includes("PVC")) {
-          conduitTypeKey = "PVC Sch 40 & HDPE";
-        } else if (type.includes("EMT")) {
-          conduitTypeKey = "EMT";
-        } else if (type.includes("RMC") || type.includes("GRC")) {
-          conduitTypeKey = "RMC (GRC)";
-        } else if (type.includes("IMC")) {
-          conduitTypeKey = "IMC";
-        } else if (type.includes("FMC")) {
-          conduitTypeKey = "Flex FMC";
-        }
-
-        const conduitInfo = CONDUIT_DATA[activeTab]?.[conduitTypeKey]?.[size];
-        const conduitArea = conduitInfo ? Math.PI * Math.pow(conduitInfo.insideDiameter / 2, 2) : 0;
-
-        // 2. Parse wire/mc_cable markups
-        const wireMarkups = p.markups?.filter(
-          (m: any) => m.role === "wire" || m.role === "mc_cable"
-        ) || [];
-
-        const parsedConductors: Array<{
-          wireType: string;
-          size: string;
-          count: number;
-          label: string;
-          diameter: number;
-          area: number;
-        }> = [];
-
-        // Track largest phase wire to size unlabeled ground wires
-        let largestPhaseSizeNum = 0;
-        let largestPhaseSizeStr = "12 STR"; // Default/fallback
-
-        // First pass: parse phase wires
-        wireMarkups.forEach((m: any) => {
-          const subject = m.subject || "";
-          if (subject.toUpperCase().includes("GREEN")) return; // Skip grounds for second pass
-
-          const parsed = parseWireSubject(subject);
-          if (parsed.size) {
-            const specs = WIRE_DATA[activeTab]?.[parsed.wireType]?.[parsed.size];
-            if (specs) {
-              parsedConductors.push({
-                wireType: parsed.wireType,
-                size: parsed.size,
-                count: parsed.count,
-                label: `${parsed.count} x ${parsed.size} ${parsed.wireType.replace("Copper ", "").replace("Aluminum ", "")}`,
-                diameter: specs.diameter,
-                area: specs.area,
-              });
-
-              const sizeNum = getWireSizeNumericalValue(parsed.size);
-              if (sizeNum > largestPhaseSizeNum) {
-                largestPhaseSizeNum = sizeNum;
-                largestPhaseSizeStr = parsed.size;
-              }
-            }
-          }
-        });
-
-        // Second pass: parse ground wires
-        wireMarkups.forEach((m: any) => {
-          const subject = m.subject || "";
-          if (!subject.toUpperCase().includes("GREEN")) return;
-
-          let parsed = parseWireSubject(subject);
-          // If ground wire has no size labeled, size it using NEC Table 250.122 based on largestPhaseSizeStr
-          if (!parsed.size) {
-            const derivedSize = getNECGroundSize(largestPhaseSizeStr);
-            parsed.size = derivedSize;
-          }
-
-          const specs = WIRE_DATA[activeTab]?.[parsed.wireType]?.[parsed.size];
-          if (specs) {
-            parsedConductors.push({
-              wireType: parsed.wireType,
-              size: parsed.size,
-              count: parsed.count,
-              label: `${parsed.count} x ${parsed.size} ${parsed.wireType.replace("Copper ", "").replace("Aluminum ", "")} (Ground)`,
-              diameter: specs.diameter,
-              area: specs.area,
-            });
-          }
-        });
-
-        // 3. Calculate totals
-        let totalWireCount = 0;
-        let totalWireArea = 0;
-        parsedConductors.forEach((cond) => {
-          totalWireCount += cond.count;
-          totalWireArea += cond.area * cond.count;
-        });
-
-        let maxAllowedPercent = 40;
-        if (activeTab === "NEC") {
-          if (totalWireCount === 1) maxAllowedPercent = 53;
-          else if (totalWireCount === 2) maxAllowedPercent = 31;
-          else maxAllowedPercent = 40;
-        } else {
-          maxAllowedPercent = 60;
-        }
-
-        const fillPercent = conduitArea > 0 ? (totalWireArea / conduitArea) * 100 : 0;
-        const compliant = fillPercent <= maxAllowedPercent;
+        if (!necResult) return null;
 
         return {
           packageKey: p.package_key,
-          conduitTypeKey,
-          conduitSizeNormalized: size,
-          conduitDisplay: `${conduitMarkup.conduit_size || size} ${conduitTypeKey}`,
-          conductorsList: parsedConductors,
-          conductorsDisplay: parsedConductors.map((c) => c.label).join(", ") || "No conductors",
-          totalWireCount,
-          fillPercent,
-          maxAllowedPercent,
-          compliant,
+          conduitTypeKey: necResult.conduitTypeKey,
+          conduitSizeNormalized: necResult.conduitSizeNormalized,
+          conduitDisplay: necResult.conduitDisplay,
+          conductorsList: necResult.conductorsList,
+          conductorsDisplay: necResult.conductorsDisplay,
+          totalWireCount: necResult.totalWireCount,
+          
+          necFillPercent: necResult.fillPercent,
+          necMaxAllowedPercent: necResult.maxAllowedPercent,
+          necCompliant: necResult.compliant,
+          necConduitArea: necResult.conduitArea,
+
+          utilityFillPercent: utilityResult ? utilityResult.fillPercent : 0,
+          utilityMaxAllowedPercent: utilityResult ? utilityResult.maxAllowedPercent : 60,
+          utilityCompliant: utilityResult ? utilityResult.compliant : true,
+          utilityConduitArea: utilityResult ? utilityResult.conduitArea : 0,
         };
       })
       .filter((item) => item !== null);
-  }, [projectPackages, activeTab]);
+  }, [projectPackages]);
 
   const handleLoadPackage = (item: any) => {
+    // Determine which tab is most appropriate for the loaded package
+    let bestTab: "NEC" | "UTILITY" = activeTab;
+    const isConduitInUtility = CONDUIT_DATA["UTILITY"]?.[item.conduitTypeKey]?.[item.conduitSizeNormalized] !== undefined;
+    const allWiresInUtility = item.conductorsList.every(
+      (cond: any) => WIRE_DATA["UTILITY"]?.[cond.wireType]?.[cond.size] !== undefined
+    );
+
+    if (!isConduitInUtility || !allWiresInUtility) {
+      bestTab = "NEC";
+    }
+
+    setActiveTab(bestTab);
+
     // Set conduit details
     setConduitType(item.conduitTypeKey);
     setConduitSize(item.conduitSizeNormalized);
@@ -1388,6 +1442,9 @@ export default function ConduitCalculator() {
 
     setRows(newRows);
     setNextRowId(newRows.length + 1);
+    
+    // Smoothly scroll back to top manual calculator form
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   return (
@@ -1750,14 +1807,17 @@ export default function ConduitCalculator() {
         {/* Uploaded Project Conduit Fill Review */}
         {activeProjectId && (
           <div className="mt-8 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden p-6">
-            <h2 className="text-xl font-bold text-slate-900 mb-2 flex items-center gap-2">
-              📂 Active Project Conduit Fill Review
+            <h2 className="text-xl font-bold text-slate-900 mb-2 flex items-center gap-2 flex-wrap">
+              <span>📂 Active Project Conduit Fill Review</span>
+              <span className="text-xs font-semibold rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-1 uppercase tracking-wider">
+                NEC & UTILITY Standards
+              </span>
               <span className="text-xs font-mono font-medium rounded-full bg-slate-100 px-3 py-1 text-slate-600">
-                {activeProjectId}
+                Project: {activeProjectId}
               </span>
             </h2>
             <p className="text-sm text-slate-500 mb-6">
-              Below are the parsed conduits from your uploaded XML file. Calculations update dynamically based on the selected standard tab (NEC or UTILITY).
+              Below are the parsed conduits from your uploaded XML file. Calculations for both **NEC** and **UTILITY** standards are displayed side-by-side.
             </p>
 
             {/* Assumptions and Defaults Card */}
@@ -1788,8 +1848,10 @@ export default function ConduitCalculator() {
                       <th className="p-3">Conduit</th>
                       <th className="p-3">Conductors Summary</th>
                       <th className="p-3 text-center">Wires</th>
-                      <th className="p-3 text-right">Calculated Fill %</th>
-                      <th className="p-3 text-center">Status</th>
+                      <th className="p-3 text-right">NEC Fill %</th>
+                      <th className="p-3 text-center">NEC Status</th>
+                      <th className="p-3 text-right">Utility Fill %</th>
+                      <th className="p-3 text-center">Utility Status</th>
                       <th className="p-3 text-center">Actions</th>
                     </tr>
                   </thead>
@@ -1803,18 +1865,40 @@ export default function ConduitCalculator() {
                         </td>
                         <td className="p-3 text-center text-slate-600 font-medium">{item.totalWireCount}</td>
                         <td className="p-3 text-right font-mono font-semibold text-slate-700">
-                          {item.fillPercent.toFixed(1)}% / {item.maxAllowedPercent}%
+                          {item.necFillPercent.toFixed(1)}% / {item.necMaxAllowedPercent}%
                         </td>
                         <td className="p-3 text-center">
                           <span
                             className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                              item.compliant
+                              item.necCompliant
                                 ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
                                 : "bg-red-50 text-red-700 border border-red-200"
                             }`}
                           >
-                            {item.compliant ? "Pass" : "Fail"}
+                            {item.necCompliant ? "Pass" : "Fail"}
                           </span>
+                        </td>
+                        <td className="p-3 text-right font-mono font-semibold text-slate-700">
+                          {item.utilityConduitArea > 0 ? (
+                            `${item.utilityFillPercent.toFixed(1)}% / ${item.utilityMaxAllowedPercent}%`
+                          ) : (
+                            <span className="text-slate-400 font-normal">N/A</span>
+                          )}
+                        </td>
+                        <td className="p-3 text-center">
+                          {item.utilityConduitArea > 0 ? (
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                item.utilityCompliant
+                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                  : "bg-red-50 text-red-700 border border-red-200"
+                              }`}
+                            >
+                              {item.utilityCompliant ? "Pass" : "Fail"}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-xs">—</span>
+                          )}
                         </td>
                         <td className="p-3 text-center">
                           <button

@@ -596,7 +596,11 @@ def is_bad_item_id(value):
 def check_item_id_quality(xml_file_path):
     """
     Lightweight preflight check before full project processing.
-    Flags markups where ITEM-ID is empty or NONE/None/none.
+    Flags markups where ITEM-ID is empty or NONE for key categories:
+    1. Conduit (EMT, UG CONDUIT, ENT, etc.)
+    2. Wire (Coilpak, Barrels, etc.)
+    3. MC Cables
+    4. Pull Boxes
     """
     markups = parse_markup_xml(str(xml_file_path))
 
@@ -606,19 +610,34 @@ def check_item_id_quality(xml_file_path):
         item_id = m.get("item_id") or ""
 
         if is_bad_item_id(item_id):
-            bad_items.append({
-                "markup_index": m.get("markup_index"),
-                "subject": m.get("subject"),
-                "item_id": item_id,
-                "from": m.get("from"),
-                "to": m.get("to"),
-                "category": m.get("category"),
-                "circuit_number_raw": m.get("circuit_number_raw"),
-                "layer": m.get("layer"),
-                "measurement_value": m.get("measurement_value"),
-                "measurement_unit": m.get("measurement_unit"),
-                "color": m.get("color"),
-            })
+            role = role_from_markup(m)
+            subject_upper = (m.get("subject") or "").upper()
+            
+            sub_category = None
+            if role == "conduit" or "ENT" in subject_upper or "UG CONDUIT" in subject_upper:
+                sub_category = "Conduit"
+            elif role == "wire" or "COILPAK" in subject_upper or "BARRELS" in subject_upper:
+                sub_category = "Wire"
+            elif role == "mc_cable" or "MC" in subject_upper:
+                sub_category = "MC Cable"
+            elif role == "box" or "PULL BOX" in subject_upper:
+                sub_category = "Pull Box"
+
+            if sub_category:
+                bad_items.append({
+                    "markup_index": m.get("markup_index"),
+                    "subject": m.get("subject"),
+                    "item_id": item_id,
+                    "from": m.get("from"),
+                    "to": m.get("to"),
+                    "category": m.get("category"),
+                    "circuit_number_raw": m.get("circuit_number_raw"),
+                    "layer": m.get("layer"),
+                    "measurement_value": m.get("measurement_value"),
+                    "measurement_unit": m.get("measurement_unit"),
+                    "color": m.get("color"),
+                    "sub_category": sub_category,
+                })
 
     return {
         "total_markups": len(markups),

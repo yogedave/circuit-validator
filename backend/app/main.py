@@ -58,17 +58,18 @@ async def upload_project(
 
     try:
         preflight = check_item_id_quality(saved_path)
-
-        if preflight["has_bad_item_ids"] and not force:
-            return {
-                "requires_confirmation": True,
-                "message": "Some markups have empty or NONE ITEM-ID values. Please review before continuing.",
-                "preflight": preflight,
-            }
-
+        
+        # Always process the project so the calculator can immediately access it
         result = process_xml_project(saved_path, project_id)
-        result["requires_confirmation"] = False
+        result["project_id"] = project_id
         result["preflight"] = preflight
+        
+        if preflight["has_bad_item_ids"] and not force:
+            result["requires_confirmation"] = True
+            result["message"] = "Some markups have empty or NONE ITEM-ID values. Please review before continuing."
+        else:
+            result["requires_confirmation"] = False
+            
         return result
 
     except Exception as e:
@@ -97,6 +98,19 @@ def get_packages(project_id: str, status: str = None):
         "count": len(packages),
         "packages": packages,
     }
+
+
+
+@app.get("/api/projects/{project_id}/item-packages")
+def get_item_packages(project_id: str):
+    try:
+        packages = load_project_file(project_id, "item_packages.json")
+        return {
+            "count": len(packages),
+            "packages": packages,
+        }
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Project not found")
 
 
 @app.get("/api/projects/{project_id}/packages/{package_key:path}")

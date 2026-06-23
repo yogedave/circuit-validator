@@ -193,6 +193,7 @@ type BadItemIdItem = {
   measurement_value: string;
   measurement_unit: string;
   color: string;
+  sub_category?: string;
 };
 
 type PreflightResult = {
@@ -570,8 +571,15 @@ export default function Home() {
 
       const data: UploadResponse = await response.json();
 
+      // Store the active project ID immediately so the calculator is updated,
+      // even if there is a preflight ITEM-ID quality warning.
+      if (data.project_id && typeof window !== "undefined") {
+        localStorage.setItem("active_project_id", data.project_id);
+      }
+
       if (data.requires_confirmation && data.preflight) {
         setPreflightWarning(data.preflight);
+        setProjectId(data.project_id || "");
         return;
       }
 
@@ -582,9 +590,6 @@ export default function Home() {
       setPreflightWarning(null);
       setProjectId(data.project_id);
       setSummary(data.summary);
-      if (typeof window !== "undefined") {
-        localStorage.setItem("active_project_id", data.project_id);
-      }
 
       const packages = await fetchAllPackages(data.project_id);
       setAllPackages(packages);
@@ -665,6 +670,8 @@ export default function Home() {
             onContinue={() => handleUpload(true)}
           />
         )}
+
+
 
         {summary && (
           <>
@@ -818,6 +825,35 @@ function ItemIdPreflightWarning({
   onCancel: () => void;
   loading: boolean;
 }) {
+  const [activeFilter, setActiveFilter] = useState<string>("All");
+
+  // Calculate counts for each filter
+  const counts = useMemo(() => {
+    const items = preflight.bad_item_id_items || [];
+    return {
+      All: items.length,
+      Conduit: items.filter((x) => x.sub_category === "Conduit").length,
+      Wire: items.filter((x) => x.sub_category === "Wire").length,
+      "MC Cable": items.filter((x) => x.sub_category === "MC Cable").length,
+      "Pull Box": items.filter((x) => x.sub_category === "Pull Box").length,
+    };
+  }, [preflight.bad_item_id_items]);
+
+  // Filter items based on activeFilter selection
+  const filteredItems = useMemo(() => {
+    const items = preflight.bad_item_id_items || [];
+    if (activeFilter === "All") return items;
+    return items.filter((x) => x.sub_category === activeFilter);
+  }, [preflight.bad_item_id_items, activeFilter]);
+
+  const filterTabs = [
+    { name: "All", count: counts.All },
+    { name: "Conduit", count: counts.Conduit },
+    { name: "Wire", count: counts.Wire },
+    { name: "MC Cable", count: counts["MC Cable"] },
+    { name: "Pull Box", count: counts["Pull Box"] },
+  ];
+
   return (
     <section className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-5 shadow-sm">
       <div className="mb-4 flex flex-col justify-between gap-3 md:flex-row md:items-start">
@@ -826,7 +862,7 @@ function ItemIdPreflightWarning({
             ITEM-ID quality warning
           </h2>
           <p className="mt-1 text-sm text-amber-800">
-            {preflight.bad_item_id_count} out of {preflight.total_markups} markups have empty or NONE item IDs.
+            {preflight.bad_item_id_count} key markups have empty or NONE item IDs.
             These items may not group correctly into packages.
           </p>
         </div>
@@ -849,37 +885,69 @@ function ItemIdPreflightWarning({
         </div>
       </div>
 
-      <div className="max-h-96 overflow-auto rounded-lg border border-amber-200 bg-white">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr className="border-b bg-amber-100 uppercase tracking-wide text-amber-900">
-              <th className="p-2">Index</th>
-              <th className="p-2">Subject</th>
-              <th className="p-2">Category</th>
-              <th className="p-2">FROM</th>
-              <th className="p-2">TO</th>
-              <th className="p-2">Raw Circuit</th>
-              <th className="p-2">Layer</th>
-            </tr>
-          </thead>
-          <tbody>
-            {preflight.bad_item_id_items.map((item) => (
-              <tr key={`${item.markup_index}-${item.subject}`} className="border-b align-top">
-                <td className="p-2 font-semibold">{item.markup_index}</td>
-                <td className="p-2">{item.subject || "—"}</td>
-                <td className="p-2">{item.category || "—"}</td>
-                <td className="p-2">{item.from || "—"}</td>
-                <td className="p-2">{item.to || "—"}</td>
-                <td className="p-2 font-mono">{item.circuit_number_raw || "—"}</td>
-                <td className="p-2">{item.layer || "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {/* Filter Tabs/Pills */}
+      <div className="mb-4 flex flex-wrap gap-2">
+        {filterTabs.map((tab) => (
+          <button
+            key={tab.name}
+            onClick={() => setActiveFilter(tab.name)}
+            className={`rounded-full px-3 py-1.5 text-xs font-semibold border transition ${
+              activeFilter === tab.name
+                ? "bg-amber-800 text-white border-amber-800 shadow-sm"
+                : "bg-white text-amber-950 border-amber-300 hover:bg-amber-100"
+            }`}
+          >
+            {tab.name}
+            <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+              activeFilter === tab.name
+                ? "bg-amber-700 text-white"
+                : "bg-amber-100 text-amber-900"
+            }`}>
+              {tab.count}
+            </span>
+          </button>
+        ))}
       </div>
+
+      {filteredItems.length === 0 ? (
+        <div className="text-center py-8 text-amber-800 text-xs border border-dashed border-amber-200 rounded-lg bg-white">
+          No items found in this category.
+        </div>
+      ) : (
+        <div className="max-h-96 overflow-auto rounded-lg border border-amber-200 bg-white">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b bg-amber-100 uppercase tracking-wide text-amber-900">
+                <th className="p-2">Index</th>
+                <th className="p-2">Category</th>
+                <th className="p-2">Subject</th>
+                <th className="p-2">FROM</th>
+                <th className="p-2">TO</th>
+                <th className="p-2">Raw Circuit</th>
+                <th className="p-2">Layer</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredItems.map((item) => (
+                <tr key={`${item.markup_index}-${item.subject}`} className="border-b align-top">
+                  <td className="p-2 font-semibold">{item.markup_index}</td>
+                  <td className="p-2 font-medium text-amber-900">{item.sub_category}</td>
+                  <td className="p-2">{item.subject || "—"}</td>
+                  <td className="p-2">{item.from || "—"}</td>
+                  <td className="p-2">{item.to || "—"}</td>
+                  <td className="p-2 font-mono">{item.circuit_number_raw || "—"}</td>
+                  <td className="p-2">{item.layer || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }
+
+
 
 function SummaryCard({
   label,
