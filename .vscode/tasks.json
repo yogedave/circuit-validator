@@ -4,7 +4,7 @@
     {
       "label": "Start Backend",
       "type": "shell",
-      "command": "cd backend && source .venv/bin/activate && uvicorn app.main:app --reload --port 8000",
+      "command": "cd backend && source .venv/bin/activate && uvicorn app.main:app --reload --port 8002",
       "isBackground": true,
       "problemMatcher": [],
       "presentation": {
@@ -51,9 +51,9 @@
       }
     },
     {
-      "label": "Kill Backend Port 8000",
+      "label": "Kill Backend Port 8002",
       "type": "shell",
-      "command": "lsof -ti:8000 | xargs kill -9 || true",
+      "command": "lsof -ti:8002 | xargs kill -9 || true",
       "problemMatcher": [],
       "presentation": {
         "echo": true,
@@ -63,9 +63,9 @@
       }
     },
     {
-      "label": "Kill Frontend Port 3000",
+      "label": "Kill Frontend Port 3002",
       "type": "shell",
-      "command": "lsof -ti:3000 | xargs kill -9 || true",
+      "command": "lsof -ti:3002 | xargs kill -9 || true",
       "problemMatcher": [],
       "presentation": {
         "echo": true,

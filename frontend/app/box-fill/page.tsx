@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 
 // Conductor sizing volume coefficients (NEC Table 314.16(B))
@@ -40,6 +40,66 @@ const BOX_SIZES = [
   { type: "Handy Box", size: '4" x 2-1/8" x 2-1/8"', capacity: 14.5 },
 ];
 
+// Tam's standard box sizes
+const TAM_BOX_SIZES = [
+  { size: '4" x 4" x 2-1/8"', capacity: 30.3, label: '4x4x2-1/8"' },
+  { size: '4-11/16" x 4-11/16" x 2-1/8"', capacity: 42.0, label: '4-11/16" x 4-11/16" x 2-1/8"' },
+  { size: '6" x 6" x 4"', capacity: 122.0, label: '6x6x4 (85%)' },
+  { size: '8" x 8" x 4"', capacity: 217.0, label: '8x8x4 (85%)' },
+  { size: '12" x 12" x 4"', capacity: 489.0, label: '12x12x4 (85%)' }
+];
+
+function calculateSafetyMargin(boxCapacity: number, largestWireSize: string): number {
+  const C_largest = AWG_VOLUMES[largestWireSize] || 2.25;
+
+  if (boxCapacity >= 100) {
+    return 3 * C_largest;
+  }
+
+  if (boxCapacity === 42.0) {
+    if (largestWireSize === "12 AWG") return 1 * 2.25;
+    if (largestWireSize === "10 AWG") return 0;
+    return 2 * C_largest;
+  }
+
+  if (boxCapacity === 30.3) {
+    if (largestWireSize === "12 AWG") return 1 * 2.25;
+    if (largestWireSize === "10 AWG") return 1 * 2.50;
+    return 2 * C_largest;
+  }
+
+  return 2 * C_largest;
+}
+
+function recommendTamBox(totalVolumeWithoutSafety: number, largestWireSize: string) {
+  for (const box of TAM_BOX_SIZES) {
+    const safety = calculateSafetyMargin(box.capacity, largestWireSize);
+    if (totalVolumeWithoutSafety + safety <= box.capacity) {
+      return box;
+    }
+  }
+  return null;
+}
+
+function parseWireSubjectForBox(subject: string) {
+  const subjUpper = (subject || "").toUpperCase();
+  let size = "";
+  let count = 1;
+
+  const awgMatch = subjUpper.match(/#(18|16|14|12|10|8|6)\/(\d+)/);
+  if (awgMatch) {
+    size = `${awgMatch[1]} AWG`;
+    count = parseInt(awgMatch[2]) || 1;
+  } else {
+    const singleAwgMatch = subjUpper.match(/#(18|16|14|12|10|8|6)/);
+    if (singleAwgMatch) {
+      size = `${singleAwgMatch[1]} AWG`;
+      count = 1;
+    }
+  }
+  return { size, count };
+}
+
 export default function BoxFillCalculator() {
   // Wires state count
   const [wires, setWires] = useState<Record<string, string>>({
@@ -57,6 +117,38 @@ export default function BoxFillCalculator() {
   const [numDevices, setNumDevices] = useState<string>("0");
   const [numGrounds, setNumGrounds] = useState<string>("0");
   const [largestGroundSize, setLargestGroundSize] = useState<string>("12 AWG");
+
+  // Project loading state
+  const [activeProjectId, setActiveProjectId] = useState<string>("");
+  const [loadingProject, setLoadingProject] = useState<boolean>(false);
+  const [projectPackages, setProjectPackages] = useState<any[]>([]);
+  const [projectError, setProjectError] = useState<string>("");
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const savedId = localStorage.getItem("active_project_id");
+      if (savedId) {
+        setActiveProjectId(savedId);
+        setLoadingProject(true);
+        const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8002";
+        fetch(`${API_BASE_URL}/api/projects/${savedId}/item-packages`)
+          .then((res) => {
+            if (!res.ok) throw new Error("Failed to load packages");
+            return res.json();
+          })
+          .then((data) => {
+            setProjectPackages(data.packages || []);
+          })
+          .catch((err) => {
+            console.error("Failed to load project packages:", err);
+            setProjectError("Failed to load project packages.");
+          })
+          .finally(() => {
+            setLoadingProject(false);
+          });
+      }
+    }
+  }, []);
 
   // Collapsible accordion states
   const [openPanels, setOpenPanels] = useState<Record<string, boolean>>({
@@ -211,6 +303,168 @@ export default function BoxFillCalculator() {
     };
   }, [wires, hasClamps, hasSupports, numDevices, numGrounds, largestGroundSize]);
 
+  // Automated Box Fill sizing for active project packages
+  const autoBoxSizingResults = useMemo(() => {
+    if (projectPackages.length === 0) return [];
+
+    // Extract all wire markups
+    const allWireMarkups: any[] = [];
+    projectPackages.forEach((p: any) => {
+      if (p.package_type !== "box_package" && p.markups) {
+        p.markups.forEach((m: any) => {
+          if (m.role === "wire" || m.category === "WIRE" || m.category === "MC CABLE") {
+            allWireMarkups.push(m);
+          }
+        });
+      }
+    });
+
+    return projectPackages
+      .filter((p: any) => p.package_type === "box_package" || (p.categories && p.categories.includes("PULL BOXES")))
+      .map((p: any) => {
+        const boxMarkup = p.markups?.find((m: any) => m.role === "box" || m.category === "PULL BOXES");
+        if (!boxMarkup) return null;
+
+        const subject = boxMarkup.subject || "Pull Box";
+        const item_id = boxMarkup.item_id || p.item_id || "None";
+        const from_val = boxMarkup.from || "None";
+        
+        const raw_circuit = boxMarkup.circuit_number_raw || "";
+        const box_circuits = raw_circuit
+          .replace(/[()]/g, "")
+          .split(",")
+          .map((c: string) => c.trim())
+          .filter((c: string) => c && c !== "NONE");
+
+        const matchedWires: any[] = [];
+        if (from_val !== "None") {
+          allWireMarkups.forEach((w: any) => {
+            if (w.from === from_val) {
+              const wire_raw = w.circuit_number_raw || "";
+              const wire_circuits = wire_raw
+                .replace(/[()]/g, "")
+                .split(",")
+                .map((c: string) => c.trim())
+                .filter((c: string) => c && c !== "NONE");
+
+              const overlap = box_circuits.some((bc: string) => wire_circuits.includes(bc));
+              if (overlap || (box_circuits.length === 0 && wire_circuits.length === 0)) {
+                matchedWires.push(w);
+              }
+            }
+          });
+        }
+
+        const wireCounts: Record<string, number> = {
+          "18 AWG": 0,
+          "16 AWG": 0,
+          "14 AWG": 0,
+          "12 AWG": 0,
+          "10 AWG": 0,
+          "8 AWG": 0,
+          "6 AWG": 0,
+        };
+
+        const hasWires = matchedWires.length > 0;
+        const hasCircuit = box_circuits.length > 0;
+
+        if (hasCircuit && !hasWires) {
+          wireCounts["12 AWG"] = 3; // Fallback to 3 x #12 AWG
+        } else {
+          matchedWires.forEach((w: any) => {
+            const parsed = parseWireSubjectForBox(w.subject);
+            if (parsed.size && wireCounts[parsed.size] !== undefined) {
+              wireCounts[parsed.size] += parsed.count;
+            }
+          });
+        }
+
+        let conductorVolume = 0;
+        let largestWireSize = "";
+        const awgOrder = ["6 AWG", "8 AWG", "10 AWG", "12 AWG", "14 AWG", "16 AWG", "18 AWG"];
+        
+        awgOrder.forEach((size) => {
+          const count = wireCounts[size];
+          if (count > 0) {
+            conductorVolume += count * AWG_VOLUMES[size];
+            if (!largestWireSize) {
+              largestWireSize = size;
+            }
+          }
+        });
+
+        const finalLargestWire = largestWireSize || "12 AWG";
+        const totalVolumeWithoutSafety = conductorVolume + 2.50; // Conductor + 1 x #10G ground
+
+        const recommendedBox = recommendTamBox(totalVolumeWithoutSafety, finalLargestWire);
+
+        let statusText = "Valid";
+        let statusColor = "bg-green-100 text-green-800";
+        if (!hasCircuit) {
+          statusText = "No Circuit Data";
+          statusColor = "bg-amber-100 text-amber-800 text-amber-900";
+        } else if (!hasWires) {
+          statusText = "Default Applied";
+          statusColor = "bg-blue-100 text-blue-800 text-blue-900";
+        }
+
+        const wiresList: string[] = [];
+        awgOrder.forEach((size) => {
+          if (wireCounts[size] > 0) {
+            wiresList.push(`${wireCounts[size]}x ${size.replace(" AWG", "")}`);
+          }
+        });
+        wiresList.push("1x #10G");
+
+        return {
+          packageKey: p.package_key,
+          subject,
+          itemId: item_id,
+          circuit: raw_circuit || "None",
+          from: from_val,
+          wireCounts,
+          wiresDisplay: wiresList.join(", "),
+          recommendedBoxName: recommendedBox ? recommendedBox.size : "Custom Enclosure Required",
+          recommendedBoxCapacity: recommendedBox ? recommendedBox.capacity : 0,
+          statusText,
+          statusColor,
+          hasWires,
+          hasCircuit
+        };
+      })
+      .filter((item) => item !== null);
+  }, [projectPackages]);
+
+  const handleLoadPackage = (item: any) => {
+    const newWires: Record<string, string> = {
+      "18 AWG": "0",
+      "16 AWG": "0",
+      "14 AWG": "0",
+      "12 AWG": "0",
+      "10 AWG": "0",
+      "8 AWG": "0",
+      "6 AWG": "0",
+    };
+    
+    Object.keys(item.wireCounts).forEach((awg) => {
+      if (newWires[awg] !== undefined) {
+        newWires[awg] = String(item.wireCounts[awg]);
+      }
+    });
+    setWires(newWires);
+    
+    setNumGrounds("1");
+    setLargestGroundSize("10 AWG");
+    setHasClamps(false);
+    setHasSupports(false);
+    setNumDevices("0");
+    
+    const element = document.getElementById("components-accordion");
+    if (element) {
+      element.scrollIntoView({ behavior: "smooth" });
+    }
+  };
+
   return (
     <main className="min-h-screen bg-[#F0F2F5] p-6 text-slate-800 font-sans">
       <div className="mx-auto max-w-4xl">
@@ -230,7 +484,7 @@ export default function BoxFillCalculator() {
         <div className="space-y-6">
           
           {/* ACCORDION 1: Components and details */}
-          <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-sm">
+          <div id="components-accordion" className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-sm">
             <button
               onClick={() => togglePanel("components")}
               className="w-full flex items-center justify-between p-5 font-bold text-lg text-slate-800 hover:bg-slate-50 transition duration-150 border-b border-slate-100"
@@ -550,6 +804,113 @@ export default function BoxFillCalculator() {
               Clear all changes
             </button>
           </div>
+
+          {/* Box Fill Review Table */}
+          {activeProjectId && (
+            <div className="border border-slate-200 rounded-xl bg-white shadow-sm p-6">
+              <div className="mb-4">
+                <h2 className="text-lg font-bold text-slate-900">Project Box Sizing Review</h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  List of pull boxes parsed from active project XML. Sized using Tam's Design Preferences (includes ground and safety margin).
+                </p>
+              </div>
+
+              {loadingProject ? (
+                <div className="py-8 text-center text-sm font-medium text-slate-400">
+                  Loading project box data...
+                </div>
+              ) : projectError ? (
+                <div className="py-4 text-center text-sm text-red-600 font-medium">
+                  {projectError}
+                </div>
+              ) : autoBoxSizingResults.length === 0 ? (
+                <div className="py-8 text-center text-sm font-medium text-slate-400">
+                  No pull box packages found in the active project.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase tracking-wider text-xs">
+                        <th className="py-3 px-4">Box Item ID</th>
+                        <th className="py-3 px-4">Markup Subject</th>
+                        <th className="py-3 px-4">Circuit</th>
+                        <th className="py-3 px-4">Source Panel</th>
+                        <th className="py-3 px-4">Discovered Wires</th>
+                        <th className="py-3 px-4 text-center">Status</th>
+                        <th className="py-3 px-4">Recommended Size</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                      {autoBoxSizingResults.map((item: any) => (
+                        <tr key={item.packageKey} className="hover:bg-slate-50 transition duration-150">
+                          <td className="py-3 px-4 font-mono text-xs text-slate-900">
+                            {item.itemId}
+                          </td>
+                          <td className="py-3 px-4 text-xs font-semibold text-slate-800">
+                            {item.subject}
+                          </td>
+                          <td className="py-3 px-4 text-xs">
+                            {item.circuit}
+                          </td>
+                          <td className="py-3 px-4 text-xs font-mono">
+                            {item.from}
+                          </td>
+                          <td className="py-3 px-4 text-xs italic text-slate-600">
+                            {item.wiresDisplay}
+                          </td>
+                          <td className="py-3 px-4 text-center">
+                            <span className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-full ${item.statusColor}`}>
+                              {item.statusText}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-xs font-bold text-indigo-700">
+                            {item.recommendedBoxName}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              onClick={() => handleLoadPackage(item)}
+                              className="rounded bg-indigo-600 hover:bg-indigo-700 px-3 py-1 text-xs font-semibold text-white shadow-sm transition duration-150"
+                            >
+                              Load
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Assumptions & Fallbacks Info Card */}
+          {activeProjectId && !loadingProject && autoBoxSizingResults.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500 mb-3.5">
+                Automated Sizing Rules & Fallbacks
+              </h3>
+              <div className="grid gap-4 sm:grid-cols-2 text-xs text-slate-600 font-medium leading-relaxed font-sans">
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                  <span className="font-bold text-slate-800 block mb-1">🔌 Conductor Identification</span>
+                  Conductors are automatically linked to pull boxes by matching their circuit numbers and source panels (e.g. `2DHC.SES01`).
+                </div>
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                  <span className="font-bold text-slate-800 block mb-1">🛡 Grounding & Safety Margin</span>
+                  Includes exactly 1x #10G grounding wire allowance (`2.50` in³). Safety margins are computed based on box volumes (3 wires safety for large pull boxes).
+                </div>
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                  <span className="font-bold text-slate-800 block mb-1">📘 Default Fallback (Tier 2)</span>
+                  If a box is connected to a circuit but no wire sizes are annotated, it defaults to **3 x #12 AWG** (Status: `Default Applied`).
+                </div>
+                <div className="p-3 bg-slate-50 rounded-lg border border-slate-100">
+                  <span className="font-bold text-slate-800 block mb-1">⚠️ Missing Circuit Data (Tier 3)</span>
+                  If the box is marked as `Circuit: NONE`, automated sizing is skipped (Status: `No Circuit Data`), requiring you to load and size it manually.
+                </div>
+              </div>
+            </div>
+          )}
 
         </div>
       </div>

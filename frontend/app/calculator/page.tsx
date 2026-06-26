@@ -1359,7 +1359,7 @@ export default function ConduitCalculator() {
       if (savedId) {
         setActiveProjectId(savedId);
         setLoadingProject(true);
-        const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+        const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8002";
         fetch(`${API_BASE_URL}/api/projects/${savedId}/item-packages`)
           .then((res) => {
             if (!res.ok) throw new Error("Failed to load packages");

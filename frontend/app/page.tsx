@@ -1,11 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import * as XLSX from "xlsx";
 
 const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8002";
 
 const CATEGORY_PRIORITY = [
   "CONDUIT",
@@ -307,6 +307,7 @@ function getClassName(row: PackageValidation) {
 
 export default function Home() {
   const [file, setFile] = useState<File | null>(null);
+  const [savedFileName, setSavedFileName] = useState<string>("");
   const [projectId, setProjectId] = useState<string>("");
   const [summary, setSummary] = useState<Summary | null>(null);
   const [allPackages, setAllPackages] = useState<PackageValidation[]>([]);
@@ -318,6 +319,39 @@ export default function Home() {
   const [error, setError] = useState("");
   const [preflightWarning, setPreflightWarning] = useState<PreflightResult | null>(null);
   const [cleanCategoryOpen, setCleanCategoryOpen] = useState(false);
+
+  // Restore state from sessionStorage on mount
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      // A fresh page load or manual browser reload will reset the window object.
+      // If window.__spa_initialized is not set, it means this is a reload or initial entry.
+      if (!(window as any).__spa_initialized) {
+        (window as any).__spa_initialized = true;
+        sessionStorage.removeItem("saved_project_id");
+        sessionStorage.removeItem("saved_summary");
+        sessionStorage.removeItem("saved_all_packages");
+        sessionStorage.removeItem("saved_file_name");
+        sessionStorage.removeItem("saved_preflight_warning");
+        return;
+      }
+
+      try {
+        const savedId = sessionStorage.getItem("saved_project_id");
+        const savedSum = sessionStorage.getItem("saved_summary");
+        const savedPkgs = sessionStorage.getItem("saved_all_packages");
+        const savedName = sessionStorage.getItem("saved_file_name");
+        const savedPreflight = sessionStorage.getItem("saved_preflight_warning");
+
+        if (savedId) setProjectId(savedId);
+        if (savedSum) setSummary(JSON.parse(savedSum));
+        if (savedPkgs) setAllPackages(JSON.parse(savedPkgs));
+        if (savedName) setSavedFileName(savedName);
+        if (savedPreflight) setPreflightWarning(JSON.parse(savedPreflight));
+      } catch (err) {
+        console.error("Failed to restore validation state:", err);
+      }
+    }
+  }, []);
 
   const needsReview = useMemo(
     () => allPackages.filter((p) => p.status === "needs_review"),
@@ -552,6 +586,12 @@ export default function Home() {
       setProjectId("");
       setSelectedPackage(null);
       setPreflightWarning(null);
+      if (typeof window !== "undefined") {
+        sessionStorage.removeItem("saved_project_id");
+        sessionStorage.removeItem("saved_summary");
+        sessionStorage.removeItem("saved_all_packages");
+        sessionStorage.removeItem("saved_preflight_warning");
+      }
     }
 
     try {
@@ -575,11 +615,15 @@ export default function Home() {
       // even if there is a preflight ITEM-ID quality warning.
       if (data.project_id && typeof window !== "undefined") {
         localStorage.setItem("active_project_id", data.project_id);
+        sessionStorage.setItem("saved_project_id", data.project_id);
       }
 
       if (data.requires_confirmation && data.preflight) {
         setPreflightWarning(data.preflight);
         setProjectId(data.project_id || "");
+        if (typeof window !== "undefined") {
+          sessionStorage.setItem("saved_preflight_warning", JSON.stringify(data.preflight));
+        }
         return;
       }
 
@@ -593,10 +637,42 @@ export default function Home() {
 
       const packages = await fetchAllPackages(data.project_id);
       setAllPackages(packages);
+
+      if (typeof window !== "undefined") {
+        sessionStorage.setItem("saved_summary", JSON.stringify(data.summary));
+        sessionStorage.setItem("saved_all_packages", JSON.stringify(packages));
+        sessionStorage.removeItem("saved_preflight_warning");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
       setLoading(false);
+    }
+  }
+
+  function handleReset() {
+    setFile(null);
+    setSavedFileName("");
+    setProjectId("");
+    setSummary(null);
+    setAllPackages([]);
+    setSelectedPackage(null);
+    setError("");
+    setPreflightWarning(null);
+    setCleanCategoryOpen(false);
+
+    if (typeof window !== "undefined") {
+      sessionStorage.removeItem("saved_project_id");
+      sessionStorage.removeItem("saved_summary");
+      sessionStorage.removeItem("saved_all_packages");
+      sessionStorage.removeItem("saved_file_name");
+      sessionStorage.removeItem("saved_preflight_warning");
+      localStorage.removeItem("active_project_id");
+    }
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    if (fileInput) {
+      fileInput.value = "";
     }
   }
 
@@ -631,14 +707,28 @@ export default function Home() {
           <h2 className="mb-4 text-lg font-semibold">Upload XML</h2>
 
           <div className="flex flex-col gap-4 md:flex-row md:items-center">
-            <input
-              type="file"
-              accept=".xml"
-              onChange={(event) => {
-                setFile(event.target.files?.[0] || null);
-              }}
-              className="block w-full rounded-lg border border-slate-300 bg-white p-2 text-sm md:w-auto"
-            />
+            <div className="flex flex-col gap-1 w-full md:w-auto">
+              <input
+                type="file"
+                accept=".xml"
+                onChange={(event) => {
+                  const selected = event.target.files?.[0] || null;
+                  setFile(selected);
+                  if (selected) {
+                    setSavedFileName(selected.name);
+                    if (typeof window !== "undefined") {
+                      sessionStorage.setItem("saved_file_name", selected.name);
+                    }
+                  }
+                }}
+                className="block w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"
+              />
+              {savedFileName && !file && (
+                <span className="text-xs text-slate-500 italic">
+                  Previously loaded: <strong className="text-slate-700">{savedFileName}</strong>
+                </span>
+              )}
+            </div>
 
             <button
               onClick={() => handleUpload(false)}
@@ -646,6 +736,13 @@ export default function Home() {
               className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
             >
               {loading ? "Processing..." : "Upload & Validate"}
+            </button>
+
+            <button
+              onClick={handleReset}
+              className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-5 py-2 text-sm font-semibold text-slate-700 transition duration-150 shadow-sm"
+            >
+              Reset
             </button>
           </div>
 
@@ -666,7 +763,12 @@ export default function Home() {
           <ItemIdPreflightWarning
             preflight={preflightWarning}
             loading={loading}
-            onCancel={() => setPreflightWarning(null)}
+            onCancel={() => {
+              setPreflightWarning(null);
+              if (typeof window !== "undefined") {
+                sessionStorage.removeItem("saved_preflight_warning");
+              }
+            }}
             onContinue={() => handleUpload(true)}
           />
         )}
