@@ -100,6 +100,16 @@ function parseWireSubjectForBox(subject: string) {
   return { size, count };
 }
 
+function parseCurrentBoxCapacity(subject: string): number {
+  const text = (subject || "").toUpperCase();
+  if (text.includes("12X12") || text.includes("12\"X12") || text.includes("12\" X 12")) return 489.0;
+  if (text.includes("8X8") || text.includes("8\"X8") || text.includes("8\" X 8")) return 217.0;
+  if (text.includes("6X6") || text.includes("6\"X6") || text.includes("6\" X 6")) return 122.0;
+  if (text.includes("4-11/16") || text.includes("4 11/16")) return 42.0;
+  if (text.includes("4X4") || text.includes("4\"X4") || text.includes("4\" X 4") || text.includes("4 PULL BOX") || text.includes("4\" SQUARE")) return 30.3;
+  return 0; // Unknown
+}
+
 export default function BoxFillCalculator() {
   // Wires state count
   const [wires, setWires] = useState<Record<string, string>>({
@@ -155,6 +165,8 @@ export default function BoxFillCalculator() {
     components: true,
     allowance: true,
     result: true,
+    overloadedReview: true,
+    compliantReview: false,
   });
 
   const togglePanel = (panel: string) => {
@@ -398,14 +410,35 @@ export default function BoxFillCalculator() {
 
         const recommendedBox = recommendTamBox(totalVolumeWithoutSafety, finalLargestWire);
 
+        const currentCapacity = parseCurrentBoxCapacity(subject);
+        const safety = calculateSafetyMargin(currentCapacity || 30.3, finalLargestWire);
+        const totalSpaceRequired = totalVolumeWithoutSafety + safety;
+
         let statusText = "Valid";
-        let statusColor = "bg-green-100 text-green-800";
+        let statusColor = "bg-green-100 text-green-800 text-green-950";
+        let isValid = true;
+
         if (!hasCircuit) {
           statusText = "No Circuit Data";
           statusColor = "bg-amber-100 text-amber-800 text-amber-900";
+          isValid = false;
         } else if (!hasWires) {
           statusText = "Default Applied";
           statusColor = "bg-blue-100 text-blue-800 text-blue-900";
+          
+          const fallbackSafety = calculateSafetyMargin(currentCapacity || 30.3, "12 AWG");
+          const fallbackTotal = (3 * 2.25) + 2.50 + fallbackSafety;
+          if (currentCapacity > 0 && fallbackTotal > currentCapacity) {
+            statusText = "Overloaded (Default)";
+            statusColor = "bg-red-100 text-red-800 text-red-900";
+            isValid = false;
+          }
+        } else {
+          if (currentCapacity > 0 && totalSpaceRequired > currentCapacity) {
+            statusText = "Overloaded";
+            statusColor = "bg-red-100 text-red-800 text-red-900 font-bold";
+            isValid = false;
+          }
         }
 
         const wiresList: string[] = [];
@@ -429,7 +462,10 @@ export default function BoxFillCalculator() {
           statusText,
           statusColor,
           hasWires,
-          hasCircuit
+          hasCircuit,
+          isValid,
+          totalSpaceRequired,
+          currentCapacity
         };
       })
       .filter((item) => item !== null);
@@ -467,7 +503,7 @@ export default function BoxFillCalculator() {
 
   return (
     <main className="min-h-screen bg-[#F0F2F5] p-6 text-slate-800 font-sans">
-      <div className="mx-auto max-w-4xl">
+      <div className="mx-auto max-w-[1400px]">
         {/* Navigation Bar */}
         <div className="mb-6 flex justify-between items-center">
           <Link
@@ -806,84 +842,220 @@ export default function BoxFillCalculator() {
           </div>
 
           {/* Box Fill Review Table */}
+          {/* Box Fill Review Table */}
           {activeProjectId && (
-            <div className="border border-slate-200 rounded-xl bg-white shadow-sm p-6">
-              <div className="mb-4">
-                <h2 className="text-lg font-bold text-slate-900">Project Box Sizing Review</h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  List of pull boxes parsed from active project XML. Sized using Tam's Design Preferences (includes ground and safety margin).
-                </p>
+            <div className="space-y-6">
+              {/* SECTION 1: Overloaded Pull Boxes */}
+              <div className="border border-red-200 rounded-xl bg-white shadow-sm overflow-hidden">
+                <button
+                  onClick={() => togglePanel("overloadedReview")}
+                  className="w-full flex items-center justify-between p-5 hover:bg-slate-50 transition duration-150 text-left focus:outline-none"
+                >
+                  <div>
+                    <h2 className="text-lg font-bold text-red-900 flex items-center gap-2">
+                      <span>⚠️ Overloaded Pull Boxes / Needs Review</span>
+                      <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-bold text-red-800">
+                        {autoBoxSizingResults.filter((x: any) => !x.isValid).length}
+                      </span>
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Pull boxes whose current size does not comply with Tam's safety guidelines or are overloaded.
+                    </p>
+                  </div>
+                  <span className="text-slate-400 text-lg">
+                    {openPanels.overloadedReview ? "▲" : "▼"}
+                  </span>
+                </button>
+
+                {openPanels.overloadedReview && (
+                  <div className="p-5 border-t border-slate-100 bg-slate-50/20">
+                    {loadingProject ? (
+                      <div className="py-8 text-center text-sm font-medium text-slate-400">
+                        Loading project box data...
+                      </div>
+                    ) : projectError ? (
+                      <div className="py-4 text-center text-sm text-red-600 font-medium">
+                        {projectError}
+                      </div>
+                    ) : autoBoxSizingResults.filter((x: any) => !x.isValid).length === 0 ? (
+                      <div className="py-8 text-center text-sm font-medium text-green-600 bg-green-50/50 rounded-lg border border-green-100">
+                        🎉 Excellent! No overloaded pull boxes found in this project.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-sm">
+                          <thead>
+                            <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase tracking-wider text-xs">
+                              <th className="py-3 px-4">Box Item ID</th>
+                              <th className="py-3 px-4">Markup Subject</th>
+                              <th className="py-3 px-4">Circuit</th>
+                              <th className="py-3 px-4">Source Panel</th>
+                              <th className="py-3 px-4">Discovered Wires</th>
+                              <th className="py-3 px-4 text-center">Status</th>
+                              <th className="py-3 px-4 text-center">Space Needed</th>
+                              <th className="py-3 px-4 text-center">Current Space</th>
+                              <th className="py-3 px-4">Recommended Size</th>
+                              <th className="py-3 px-4 text-right">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                            {autoBoxSizingResults
+                              .filter((x: any) => !x.isValid)
+                              .map((item: any) => (
+                                <tr key={item.packageKey} className="hover:bg-slate-50 transition duration-150">
+                                  <td className="py-3 px-4 font-mono text-xs text-slate-900">
+                                    {item.itemId}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs font-semibold text-slate-800">
+                                    {item.subject}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs">
+                                    {item.circuit}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs font-mono">
+                                    {item.from}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs italic text-slate-600">
+                                    {item.wiresDisplay}
+                                  </td>
+                                  <td className="py-3 px-4 text-center">
+                                    <span className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-full ${item.statusColor}`}>
+                                      {item.statusText}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-4 text-center font-bold text-red-600 text-xs">
+                                    {item.totalSpaceRequired.toFixed(1)} in³
+                                  </td>
+                                  <td className="py-3 px-4 text-center text-xs font-mono text-slate-500">
+                                    {item.currentCapacity > 0 ? `${item.currentCapacity.toFixed(1)} in³` : "Unknown"}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs font-bold text-indigo-700">
+                                    {item.recommendedBoxName}
+                                  </td>
+                                  <td className="py-3 px-4 text-right">
+                                    <button
+                                      onClick={() => handleLoadPackage(item)}
+                                      className="rounded bg-indigo-600 hover:bg-indigo-700 px-3 py-1 text-xs font-semibold text-white shadow-sm transition duration-150"
+                                    >
+                                      Load
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {loadingProject ? (
-                <div className="py-8 text-center text-sm font-medium text-slate-400">
-                  Loading project box data...
-                </div>
-              ) : projectError ? (
-                <div className="py-4 text-center text-sm text-red-600 font-medium">
-                  {projectError}
-                </div>
-              ) : autoBoxSizingResults.length === 0 ? (
-                <div className="py-8 text-center text-sm font-medium text-slate-400">
-                  No pull box packages found in the active project.
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase tracking-wider text-xs">
-                        <th className="py-3 px-4">Box Item ID</th>
-                        <th className="py-3 px-4">Markup Subject</th>
-                        <th className="py-3 px-4">Circuit</th>
-                        <th className="py-3 px-4">Source Panel</th>
-                        <th className="py-3 px-4">Discovered Wires</th>
-                        <th className="py-3 px-4 text-center">Status</th>
-                        <th className="py-3 px-4">Recommended Size</th>
-                        <th className="py-3 px-4 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                      {autoBoxSizingResults.map((item: any) => (
-                        <tr key={item.packageKey} className="hover:bg-slate-50 transition duration-150">
-                          <td className="py-3 px-4 font-mono text-xs text-slate-900">
-                            {item.itemId}
-                          </td>
-                          <td className="py-3 px-4 text-xs font-semibold text-slate-800">
-                            {item.subject}
-                          </td>
-                          <td className="py-3 px-4 text-xs">
-                            {item.circuit}
-                          </td>
-                          <td className="py-3 px-4 text-xs font-mono">
-                            {item.from}
-                          </td>
-                          <td className="py-3 px-4 text-xs italic text-slate-600">
-                            {item.wiresDisplay}
-                          </td>
-                          <td className="py-3 px-4 text-center">
-                            <span className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-full ${item.statusColor}`}>
-                              {item.statusText}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 text-xs font-bold text-indigo-700">
-                            {item.recommendedBoxName}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            <button
-                              onClick={() => handleLoadPackage(item)}
-                              className="rounded bg-indigo-600 hover:bg-indigo-700 px-3 py-1 text-xs font-semibold text-white shadow-sm transition duration-150"
-                            >
-                              Load
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
+              {/* SECTION 2: Valid / Compliant Pull Boxes */}
+              <div className="border border-green-200 rounded-xl bg-white shadow-sm overflow-hidden">
+                <button
+                  onClick={() => togglePanel("compliantReview")}
+                  className="w-full flex items-center justify-between p-5 hover:bg-slate-50 transition duration-150 text-left focus:outline-none"
+                >
+                  <div>
+                    <h2 className="text-lg font-bold text-green-900 flex items-center gap-2">
+                      <span>✅ Compliant Pull Boxes</span>
+                      <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-bold text-green-800">
+                        {autoBoxSizingResults.filter((x: any) => x.isValid).length}
+                      </span>
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Pull boxes whose current sizes are valid and compliant with Tam's design preferences.
+                    </p>
+                  </div>
+                  <span className="text-slate-400 text-lg">
+                    {openPanels.compliantReview ? "▲" : "▼"}
+                  </span>
+                </button>
+
+                {openPanels.compliantReview && (
+                  <div className="p-5 border-t border-slate-100 bg-slate-50/20">
+                    {loadingProject ? (
+                      <div className="py-8 text-center text-sm font-medium text-slate-400">
+                        Loading project box data...
+                      </div>
+                    ) : projectError ? (
+                      <div className="py-4 text-center text-sm text-red-600 font-medium">
+                        {projectError}
+                      </div>
+                    ) : autoBoxSizingResults.filter((x: any) => x.isValid).length === 0 ? (
+                      <div className="py-8 text-center text-sm font-medium text-slate-400">
+                        No compliant pull boxes found in this project.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-sm">
+                          <thead>
+                            <tr className="border-b border-slate-200 text-slate-400 font-bold uppercase tracking-wider text-xs">
+                              <th className="py-3 px-4">Box Item ID</th>
+                              <th className="py-3 px-4">Markup Subject</th>
+                              <th className="py-3 px-4">Circuit</th>
+                              <th className="py-3 px-4">Source Panel</th>
+                              <th className="py-3 px-4">Discovered Wires</th>
+                              <th className="py-3 px-4 text-center">Status</th>
+                              <th className="py-3 px-4 text-center">Space Needed</th>
+                              <th className="py-3 px-4 text-center">Current Space</th>
+                              <th className="py-3 px-4">Recommended Size</th>
+                              <th className="py-3 px-4 text-right">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                            {autoBoxSizingResults
+                              .filter((x: any) => x.isValid)
+                              .map((item: any) => (
+                                <tr key={item.packageKey} className="hover:bg-slate-50 transition duration-150">
+                                  <td className="py-3 px-4 font-mono text-xs text-slate-900">
+                                    {item.itemId}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs font-semibold text-slate-800">
+                                    {item.subject}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs">
+                                    {item.circuit}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs font-mono">
+                                    {item.from}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs italic text-slate-600">
+                                    {item.wiresDisplay}
+                                  </td>
+                                  <td className="py-3 px-4 text-center">
+                                    <span className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-full ${item.statusColor}`}>
+                                      {item.statusText}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-4 text-center font-bold text-green-700 text-xs">
+                                    {item.totalSpaceRequired.toFixed(1)} in³
+                                  </td>
+                                  <td className="py-3 px-4 text-center text-xs font-mono text-slate-500">
+                                    {item.currentCapacity > 0 ? `${item.currentCapacity.toFixed(1)} in³` : "Unknown"}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs font-bold text-indigo-700">
+                                    {item.recommendedBoxName}
+                                  </td>
+                                  <td className="py-3 px-4 text-right">
+                                    <button
+                                      onClick={() => handleLoadPackage(item)}
+                                      className="rounded bg-indigo-600 hover:bg-indigo-700 px-3 py-1 text-xs font-semibold text-white shadow-sm transition duration-150"
+                                    >
+                                      Load
+                                    </button>
+                                  </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
           {/* Assumptions & Fallbacks Info Card */}
           {activeProjectId && !loadingProject && autoBoxSizingResults.length > 0 && (

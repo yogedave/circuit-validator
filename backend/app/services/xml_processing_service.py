@@ -1100,17 +1100,34 @@ def apply_wire_id_sequence_validation(item_packages, validation_report):
 
 def extract_subject_phase(subject):
     """
-    Extract A+N / B+N / C+N from WIRE subject.
+    Extract A+N / B+N / C+N from WIRE/MC CABLE subject.
+    Supports explicit tags (A+N), parenthesized tags (-(C)), or standard phase color codes.
     """
     import re
 
     text = subject or ""
+    
+    # 1. Look for explicit A+N / B+N / C+N
     match = re.search(r"\b([ABC]\+N)\b", text, flags=re.IGNORECASE)
+    if match:
+        return match.group(1).upper()
 
-    if not match:
-        return ""
+    # 2. Look for -(A), -(B), -(C) or (A), (B), (C) phase tags
+    match = re.search(r"\b\(([ABC])\)\b|[-_]([ABC])\b", text, flags=re.IGNORECASE)
+    if match:
+        letter = match.group(1) or match.group(2)
+        return f"{letter.upper()}+N"
 
-    return match.group(1).upper()
+    # 3. Fallback to standard 120/208V color-coding phase indicators
+    upper_text = text.upper()
+    if "BLACK+WHITE" in upper_text or "BLACK" in upper_text:
+        return "A+N"
+    if "RED+WHITE" in upper_text or "RED" in upper_text:
+        return "B+N"
+    if "BLUE+WHITE" in upper_text or "BLUE" in upper_text:
+        return "C+N"
+
+    return ""
 
 
 def extract_numeric_circuits_from_text(circuit_text):
@@ -1281,6 +1298,236 @@ def apply_wire_phase_circuit_validation(item_packages, validation_report):
     return updated
 
 
+def apply_duplicate_component_validation(item_packages, validation_report):
+    package_by_key = {
+        p.get("package_key"): p
+        for p in item_packages
+    }
+
+    updated = []
+
+    for v in validation_report:
+        package_key = v.get("package_key")
+        package = package_by_key.get(package_key)
+
+        if not package:
+            updated.append(v)
+            continue
+
+        role_counts = package.get("role_counts", {})
+        conduit_count = role_counts.get("conduit", 0)
+        box_count = role_counts.get("box", 0)
+        mc_cable_count = role_counts.get("mc_cable", 0)
+
+        issues = []
+        if conduit_count > 1:
+            issues.append(f"Multiple conduit markups ({conduit_count}) share the same ITEM-ID package")
+        if box_count > 1:
+            issues.append(f"Multiple pull box markups ({box_count}) share the same ITEM-ID package")
+        if mc_cable_count > 1:
+            issues.append(f"Multiple MC cable markups ({mc_cable_count}) share the same ITEM-ID package")
+
+        if issues:
+            status = "needs_review"
+        else:
+            status = "verified"
+
+        v = dict(v)
+        v["duplicate_component_consistency"] = {
+            "status": status,
+            "issues": issues,
+            "conduit_count": conduit_count,
+            "box_count": box_count,
+            "mc_cable_count": mc_cable_count,
+        }
+        updated.append(v)
+
+    return updated
+
+
+def apply_connector_specification_validation(item_packages, validation_report):
+    package_by_key = {
+        p.get("package_key"): p
+        for p in item_packages
+    }
+
+    updated = []
+
+    for v in validation_report:
+        package = package_by_key.get(v.get("package_key"))
+
+        if not package:
+            updated.append(v)
+            continue
+
+        checked_markups = []
+        all_issues = []
+
+        for m in package.get("markups", []):
+            role = m.get("role")
+            category = (m.get("category") or "").upper().strip()
+
+            is_mc = (role == "mc_cable" or category == "MC CABLE")
+            is_conduit = (role == "conduit" or "CONDUIT" in category)
+
+            if not is_mc and not is_conduit:
+                continue
+
+            connectors = (m.get("connectors") or "").strip()
+            markup_issues = []
+            expected = ""
+
+            if is_mc:
+                expected = "40 AST"
+                if connectors.upper() != "40 AST":
+                    markup_issues.append(f"MC Cable requires static connector value '40 AST' (found '{connectors or 'NONE'}')")
+            elif is_conduit:
+                expected = "2"
+                if connectors != "2":
+                    markup_issues.append(f"Conduit requires static connector value '2' (found '{connectors or 'NONE'}')")
+
+            if markup_issues:
+                status = "needs_review"
+                all_issues.extend([f"Markup #{m.get('markup_index')}: {x}" for x in markup_issues])
+            else:
+                status = "verified"
+
+            checked_markups.append({
+                "markup_index": m.get("markup_index"),
+                "status": status,
+                "role": "mc_cable" if is_mc else "conduit",
+                "subject": m.get("subject"),
+                "connectors": connectors,
+                "expected": expected,
+                "issues": markup_issues,
+            })
+
+        if all_issues:
+            status = "needs_review"
+        elif checked_markups:
+            status = "verified"
+        else:
+            status = "not_applicable"
+
+        v = dict(v)
+        v["connector_specification_consistency"] = {
+            "status": status,
+            "issues": all_issues,
+            "checked_markups": checked_markups,
+        }
+        updated.append(v)
+
+    return updated
+
+
+def extract_conductor_count(subject):
+    """
+    Extract conductor count from Subject string.
+    Looks for size/conductors pattern (e.g. 12/2 -> 2, 10/8 -> 8).
+    Defaults to 1 if no slash is found and it is a wire/mc cable.
+    """
+    import re
+    text = subject or ""
+    match = re.search(r"\b\d+/(\d+)\b", text)
+    if match:
+        return int(match.group(1))
+    return 1
+
+
+def safe_int(value, default=0):
+    if not value:
+        return default
+    try:
+        return int(float(str(value).strip()))
+    except (ValueError, TypeError):
+        return default
+
+
+def apply_terminator_specification_validation(item_packages, validation_report):
+    package_by_key = {
+        p.get("package_key"): p
+        for p in item_packages
+    }
+
+    updated = []
+
+    for v in validation_report:
+        package = package_by_key.get(v.get("package_key"))
+
+        if not package:
+            updated.append(v)
+            continue
+
+        checked_markups = []
+        all_issues = []
+
+        for m in package.get("markups", []):
+            role = m.get("role")
+            category = (m.get("category") or "").upper().strip()
+
+            is_mc = (role == "mc_cable" or category == "MC CABLE")
+            is_wire = (role == "wire" or category == "WIRE")
+
+            if not is_mc and not is_wire:
+                continue
+
+            subject = m.get("subject") or ""
+            conductors = extract_conductor_count(subject)
+
+            # Rule:
+            # - MC Cable: expected = conductors * 2 + 2
+            # - Wire: expected = conductors * 2
+            if is_mc:
+                expected = (conductors * 2) + 2
+            else:
+                expected = conductors * 2
+
+            terminators_raw = m.get("terminators")
+            terminators_val = safe_int(terminators_raw, default=0)
+
+            markup_issues = []
+            if terminators_val != expected:
+                label = "MC Cable" if is_mc else "Wire"
+                markup_issues.append(
+                    f"{label} (conductors={conductors}) requires expected terminators={expected} "
+                    f"(found '{terminators_raw or 'NONE'}')"
+                )
+
+            if markup_issues:
+                status = "needs_review"
+                all_issues.extend([f"Markup #{m.get('markup_index')}: {x}" for x in markup_issues])
+            else:
+                status = "verified"
+
+            checked_markups.append({
+                "markup_index": m.get("markup_index"),
+                "status": status,
+                "role": "mc_cable" if is_mc else "wire",
+                "subject": subject,
+                "conductors": conductors,
+                "terminators": terminators_raw,
+                "expected": expected,
+                "issues": markup_issues,
+            })
+
+        if all_issues:
+            status = "needs_review"
+        elif checked_markups:
+            status = "verified"
+        else:
+            status = "not_applicable"
+
+        v = dict(v)
+        v["terminator_specification_consistency"] = {
+            "status": status,
+            "issues": all_issues,
+            "checked_markups": checked_markups,
+        }
+        updated.append(v)
+
+    return updated
+
+
 def process_xml_project(xml_file_path, project_id, output_root=None):
     if output_root is None:
         project_dir = PROJECTS_DIR / project_id
@@ -1297,6 +1544,9 @@ def process_xml_project(xml_file_path, project_id, output_root=None):
     validation_report = apply_subject_metadata_consistency_validation(item_packages, validation_report)
     validation_report = apply_wire_id_sequence_validation(item_packages, validation_report)
     validation_report = apply_wire_phase_circuit_validation(item_packages, validation_report)
+    validation_report = apply_duplicate_component_validation(item_packages, validation_report)
+    validation_report = apply_connector_specification_validation(item_packages, validation_report)
+    validation_report = apply_terminator_specification_validation(item_packages, validation_report)
 
     summary = build_summary(enriched_markups, source_index, item_packages, validation_report)
 
@@ -1319,6 +1569,9 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
     subject_metadata_consistency_counts = {}
     wire_id_sequence_consistency_counts = {}
     wire_phase_circuit_consistency_counts = {}
+    duplicate_component_consistency_counts = {}
+    connector_specification_consistency_counts = {}
+    terminator_specification_consistency_counts = {}
     role_counts = {}
     category_counts = {}
 
@@ -1338,6 +1591,15 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
         wire_phase_status = (v.get("wire_phase_circuit_consistency") or {}).get("status", "not_checked")
         wire_phase_circuit_consistency_counts[wire_phase_status] = wire_phase_circuit_consistency_counts.get(wire_phase_status, 0) + 1
 
+        dup_status = (v.get("duplicate_component_consistency") or {}).get("status", "not_checked")
+        duplicate_component_consistency_counts[dup_status] = duplicate_component_consistency_counts.get(dup_status, 0) + 1
+
+        conn_status = (v.get("connector_specification_consistency") or {}).get("status", "not_checked")
+        connector_specification_consistency_counts[conn_status] = connector_specification_consistency_counts.get(conn_status, 0) + 1
+
+        term_status = (v.get("terminator_specification_consistency") or {}).get("status", "not_checked")
+        terminator_specification_consistency_counts[term_status] = terminator_specification_consistency_counts.get(term_status, 0) + 1
+
     for m in enriched_markups:
         role = role_from_markup(m)
         role_counts[role] = role_counts.get(role, 0) + 1
@@ -1355,6 +1617,9 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
         "subject_metadata_consistency_counts": subject_metadata_consistency_counts,
         "wire_id_sequence_consistency_counts": wire_id_sequence_consistency_counts,
         "wire_phase_circuit_consistency_counts": wire_phase_circuit_consistency_counts,
+        "duplicate_component_consistency_counts": duplicate_component_consistency_counts,
+        "connector_specification_consistency_counts": connector_specification_consistency_counts,
+        "terminator_specification_consistency_counts": terminator_specification_consistency_counts,
         "role_counts": role_counts,
         "category_counts": category_counts,
         "top_sources": source_index[:10],

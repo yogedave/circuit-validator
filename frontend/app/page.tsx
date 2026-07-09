@@ -27,6 +27,8 @@ type Summary = {
   subject_metadata_consistency_counts?: Record<string, number>;
   wire_id_sequence_consistency_counts?: Record<string, number>;
   wire_phase_circuit_consistency_counts?: Record<string, number>;
+  duplicate_component_consistency_counts?: Record<string, number>;
+  connector_specification_consistency_counts?: Record<string, number>;
   role_counts: Record<string, number>;
   category_counts: Record<string, number>;
 };
@@ -123,10 +125,51 @@ type WirePhaseCheckedMarkup = {
   circuit_groups: string[];
 };
 
+type DuplicateComponentConsistency = {
+  status: string;
+  issues: string[];
+  conduit_count: number;
+  box_count: number;
+  mc_cable_count: number;
+};
+
 type WirePhaseCircuitConsistency = {
   status: string;
   issues: string[];
   checked_markups: WirePhaseCheckedMarkup[];
+};
+
+type ConnectorCheckedMarkup = {
+  markup_index: number;
+  status: string;
+  role: string;
+  subject: string;
+  connectors: string;
+  expected: string;
+  issues: string[];
+};
+
+type ConnectorSpecificationConsistency = {
+  status: string;
+  issues: string[];
+  checked_markups: ConnectorCheckedMarkup[];
+};
+
+type TerminatorCheckedMarkup = {
+  markup_index: number;
+  status: string;
+  role: string;
+  subject: string;
+  conductors: number;
+  terminators: string;
+  expected: number;
+  issues: string[];
+};
+
+type TerminatorSpecificationConsistency = {
+  status: string;
+  issues: string[];
+  checked_markups: TerminatorCheckedMarkup[];
 };
 
 type PackageValidation = {
@@ -153,6 +196,9 @@ type PackageValidation = {
   subject_metadata_consistency?: SubjectMetadataConsistency;
   wire_id_sequence_consistency?: WireIdSequenceConsistency;
   wire_phase_circuit_consistency?: WirePhaseCircuitConsistency;
+  duplicate_component_consistency?: DuplicateComponentConsistency;
+  connector_specification_consistency?: ConnectorSpecificationConsistency;
+  terminator_specification_consistency?: TerminatorSpecificationConsistency;
 };
 
 type Markup = {
@@ -395,6 +441,30 @@ export default function Home() {
     [allPackages]
   );
 
+  const duplicateComponentIssues = useMemo(
+    () =>
+      allPackages.filter(
+        (p) => p.duplicate_component_consistency?.status === "needs_review"
+      ),
+    [allPackages]
+  );
+
+  const connectorSpecificationIssues = useMemo(
+    () =>
+      allPackages.filter(
+        (p) => p.connector_specification_consistency?.status === "needs_review"
+      ),
+    [allPackages]
+  );
+
+  const terminatorSpecificationIssues = useMemo(
+    () =>
+      allPackages.filter(
+        (p) => p.terminator_specification_consistency?.status === "needs_review"
+      ),
+    [allPackages]
+  );
+
   const cleanPackages = useMemo(
     () =>
       allPackages.filter(
@@ -404,7 +474,10 @@ export default function Home() {
           p.item_id_consistency?.status !== "needs_review" &&
           p.subject_metadata_consistency?.status !== "needs_review" &&
           p.wire_id_sequence_consistency?.status !== "needs_review" &&
-          p.wire_phase_circuit_consistency?.status !== "needs_review"
+          p.wire_phase_circuit_consistency?.status !== "needs_review" &&
+          p.duplicate_component_consistency?.status !== "needs_review" &&
+          p.connector_specification_consistency?.status !== "needs_review" &&
+          p.terminator_specification_consistency?.status !== "needs_review"
       ),
     [allPackages]
   );
@@ -837,6 +910,21 @@ export default function Home() {
 
             <WirePhaseCircuitTable
               rows={wirePhaseCircuitIssues}
+              onOpen={openPackageDetail}
+            />
+
+            <DuplicateComponentReviewTable
+              rows={duplicateComponentIssues}
+              onOpen={openPackageDetail}
+            />
+
+            <ConnectorSpecificationReviewTable
+              rows={connectorSpecificationIssues}
+              onOpen={openPackageDetail}
+            />
+
+            <TerminatorSpecificationReviewTable
+              rows={terminatorSpecificationIssues}
               onOpen={openPackageDetail}
             />
 
@@ -1504,6 +1592,331 @@ function WirePhaseCircuitTable({
   );
 }
 
+function DuplicateComponentReviewTable({
+  rows,
+  onOpen,
+}: {
+  rows: PackageValidation[];
+  onOpen: (packageKey: string) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+
+  const totalIssuesCount = rows.length;
+
+  return (
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between p-5 text-left hover:bg-slate-50 transition-colors focus:outline-none"
+      >
+        <div>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            Duplicate Component Review
+            {totalIssuesCount > 0 ? (
+              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
+                {totalIssuesCount} {totalIssuesCount === 1 ? "issue" : "issues"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                Clean
+              </span>
+            )}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Checks if multiple items of the same role (conduits, pull boxes, or MC cables) mistakenly share the same ITEM-ID.
+          </p>
+        </div>
+        <span className="text-slate-400 text-lg">
+          {isOpen ? "▲" : "▼"}
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className="border-t border-slate-200 p-5 bg-slate-50/30">
+          {rows.length === 0 ? (
+            <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+              No duplicate ITEM-ID component issues found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th className="p-3">Package</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3 text-center">Conduits</th>
+                    <th className="p-3 text-center">Pull Boxes</th>
+                    <th className="p-3 text-center">MC Cables</th>
+                    <th className="p-3">Issues</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => {
+                    const consistency = row.duplicate_component_consistency;
+
+                    return (
+                      <tr key={row.package_key} className="border-b align-top">
+                        <td className="p-3">
+                          <button
+                            onClick={() => onOpen(row.package_key)}
+                            className="text-left font-semibold text-blue-700 hover:underline"
+                          >
+                            {row.package_key}
+                          </button>
+                          <div className="text-xs text-slate-500">
+                            Source: {row.source} | Item: {row.item_id}
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <span className="rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-800">
+                            needs_review
+                          </span>
+                        </td>
+                        <td className="p-3 text-center font-bold">
+                          {consistency?.conduit_count || 0}
+                        </td>
+                        <td className="p-3 text-center font-bold">
+                          {consistency?.box_count || 0}
+                        </td>
+                        <td className="p-3 text-center font-bold">
+                          {consistency?.mc_cable_count || 0}
+                        </td>
+                        <td className="p-3 text-red-700">
+                          <ListText items={consistency?.issues || []} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ConnectorSpecificationReviewTable({
+  rows,
+  onOpen,
+}: {
+  rows: PackageValidation[];
+  onOpen: (packageKey: string) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+
+  const totalIssuesCount = useMemo(() => {
+    return rows.reduce((acc, row) => {
+      const failedMarkups =
+        row.connector_specification_consistency?.checked_markups?.filter(
+          (m) => m.status === "needs_review"
+        ) || [];
+      return acc + failedMarkups.length;
+    }, 0);
+  }, [rows]);
+
+  return (
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between p-5 text-left hover:bg-slate-50 transition-colors focus:outline-none"
+      >
+        <div>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            Connector Specification Review
+            {totalIssuesCount > 0 ? (
+              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
+                {totalIssuesCount} {totalIssuesCount === 1 ? "issue" : "issues"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                Clean
+              </span>
+            )}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Checks that Conduits have static connector value '2' and MC Cables have static connector value '40 AST'.
+          </p>
+        </div>
+        <span className="text-slate-400 text-lg">
+          {isOpen ? "▲" : "▼"}
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className="border-t border-slate-200 p-5 bg-slate-50/30">
+          {rows.length === 0 ? (
+            <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+              No connector specification issues found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th className="p-3">Package</th>
+                    <th className="p-3">Markup Details</th>
+                    <th className="p-3">Role</th>
+                    <th className="p-3 text-center">Found Connectors</th>
+                    <th className="p-3 text-center">Expected Connectors</th>
+                    <th className="p-3 text-red-700">Issues</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.flatMap((row) => {
+                    const failedMarkups =
+                      row.connector_specification_consistency?.checked_markups?.filter(
+                        (m) => m.status === "needs_review"
+                      ) || [];
+
+                    return failedMarkups.map((markup) => (
+                      <tr
+                        key={`${row.package_key}-${markup.markup_index}`}
+                        className="border-b align-top"
+                      >
+                        <td className="p-3">
+                          <button
+                            onClick={() => onOpen(row.package_key)}
+                            className="text-left font-semibold text-blue-700 hover:underline"
+                          >
+                            {row.package_key}
+                          </button>
+                          <div className="text-xs text-slate-500">
+                            Source: {row.source} | Item: {row.item_id}
+                          </div>
+                        </td>
+                        <td className="p-3 font-semibold text-slate-700">{markup.subject}</td>
+                        <td className="p-3 uppercase font-semibold text-slate-500 text-xs">{markup.role}</td>
+                        <td className="p-3 text-center font-mono text-xs">{markup.connectors || "—"}</td>
+                        <td className="p-3 text-center font-bold font-mono text-xs text-indigo-700">{markup.expected}</td>
+                        <td className="p-3 text-red-700 font-semibold">
+                          <ListText items={markup.issues || []} />
+                        </td>
+                      </tr>
+                    ));
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function TerminatorSpecificationReviewTable({
+  rows,
+  onOpen,
+}: {
+  rows: PackageValidation[];
+  onOpen: (packageKey: string) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+
+  const totalIssuesCount = useMemo(() => {
+    return rows.reduce((acc, row) => {
+      const failedMarkups =
+        row.terminator_specification_consistency?.checked_markups?.filter(
+          (m) => m.status === "needs_review"
+        ) || [];
+      return acc + failedMarkups.length;
+    }, 0);
+  }, [rows]);
+
+  return (
+    <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between p-5 text-left hover:bg-slate-50 transition-colors focus:outline-none"
+      >
+        <div>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            Terminator Specification Review
+            {totalIssuesCount > 0 ? (
+              <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-800">
+                {totalIssuesCount} {totalIssuesCount === 1 ? "issue" : "issues"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                Clean
+              </span>
+            )}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Checks that MC Cables have terminators = (conductors * 2) + 2, and Wires have terminators = conductors * 2.
+          </p>
+        </div>
+        <span className="text-slate-400 text-lg">
+          {isOpen ? "▲" : "▼"}
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className="border-t border-slate-200 p-5 bg-slate-50/30">
+          {rows.length === 0 ? (
+            <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+              No terminator specification issues found.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th className="p-3">Package</th>
+                    <th className="p-3">Markup Details</th>
+                    <th className="p-3">Role</th>
+                    <th className="p-3 text-center">Conductors</th>
+                    <th className="p-3 text-center">Found Terminators</th>
+                    <th className="p-3 text-center">Expected</th>
+                    <th className="p-3 text-red-700">Issues</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.flatMap((row) => {
+                    const failedMarkups =
+                      row.terminator_specification_consistency?.checked_markups?.filter(
+                        (m) => m.status === "needs_review"
+                      ) || [];
+
+                    return failedMarkups.map((markup) => (
+                      <tr
+                        key={`${row.package_key}-${markup.markup_index}`}
+                        className="border-b align-top"
+                      >
+                        <td className="p-3">
+                          <button
+                            onClick={() => onOpen(row.package_key)}
+                            className="text-left font-semibold text-blue-700 hover:underline"
+                          >
+                            {row.package_key}
+                          </button>
+                          <div className="text-xs text-slate-500">
+                            Source: {row.source} | Item: {row.item_id}
+                          </div>
+                        </td>
+                        <td className="p-3 font-semibold text-slate-700">{markup.subject}</td>
+                        <td className="p-3 uppercase font-semibold text-slate-500 text-xs">{markup.role}</td>
+                        <td className="p-3 text-center font-bold text-slate-700">{markup.conductors}</td>
+                        <td className="p-3 text-center font-mono text-xs">{markup.terminators || "—"}</td>
+                        <td className="p-3 text-center font-bold font-mono text-xs text-indigo-700">{markup.expected}</td>
+                        <td className="p-3 text-red-700 font-semibold">
+                          <ListText items={markup.issues || []} />
+                        </td>
+                      </tr>
+                    ));
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function PackageTable({
   title,
   description,
@@ -1812,6 +2225,12 @@ function PackageDetailPanel({
 
       <WirePhaseCircuitDetail consistency={validation.wire_phase_circuit_consistency} />
 
+      <DuplicateComponentConsistencyDetail consistency={validation.duplicate_component_consistency} />
+
+      <ConnectorSpecificationConsistencyDetail consistency={validation.connector_specification_consistency} />
+
+      <TerminatorSpecificationConsistencyDetail consistency={validation.terminator_specification_consistency} />
+
       <MarkupTable title="Conduit Markups" rows={conduitMarkups} />
       <MarkupTable title="Wire / Callout / MC Cable Markups" rows={wireMarkups} />
       <MarkupTable title="Box Markups" rows={boxMarkups} />
@@ -1899,6 +2318,186 @@ function ItemIdConsistencyDetail({
       <div className="text-xs text-slate-500">
         Note: Empty and NONE TO values are ignored for TO consistency.
       </div>
+    </div>
+  );
+}
+
+function DuplicateComponentConsistencyDetail({
+  consistency,
+}: {
+  consistency?: DuplicateComponentConsistency;
+}) {
+  if (!consistency) {
+    return null;
+  }
+
+  const hasIssue = consistency.status === "needs_review";
+
+  return (
+    <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
+      <h3 className="mb-3 font-semibold">Duplicate Component Consistency</h3>
+
+      <div className="grid gap-4 md:grid-cols-4">
+        <EvidenceBlock
+          title="Status"
+          items={[consistency.status]}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Conduits"
+          items={[String(consistency.conduit_count || 0)]}
+          danger={consistency.conduit_count > 1}
+        />
+        <EvidenceBlock
+          title="Boxes & MC Cables"
+          items={[
+            `Boxes: ${consistency.box_count || 0}`,
+            `Cables: ${consistency.mc_cable_count || 0}`
+          ]}
+          danger={consistency.box_count > 1 || consistency.mc_cable_count > 1}
+        />
+        <EvidenceBlock
+          title="Issues"
+          items={consistency.issues}
+          danger={hasIssue}
+        />
+      </div>
+    </div>
+  );
+}
+
+function ConnectorSpecificationConsistencyDetail({
+  consistency,
+}: {
+  consistency?: ConnectorSpecificationConsistency;
+}) {
+  if (!consistency) {
+    return null;
+  }
+
+  const hasIssue = consistency.status === "needs_review";
+
+  return (
+    <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
+      <h3 className="mb-3 font-semibold">Connector Specification Consistency</h3>
+
+      <div className="mb-4 grid gap-4 md:grid-cols-3">
+        <EvidenceBlock
+          title="Status"
+          items={[consistency.status]}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Issues"
+          items={consistency.issues}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Checked Markups"
+          items={[String(consistency.checked_markups?.length || 0)]}
+        />
+      </div>
+
+      {consistency.checked_markups?.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b bg-slate-50 uppercase tracking-wide text-slate-500">
+                <th className="p-2">Markup Details</th>
+                <th className="p-2">Role</th>
+                <th className="p-2 text-center">Found Connectors</th>
+                <th className="p-2 text-center">Expected</th>
+                <th className="p-2 text-red-700">Issues</th>
+              </tr>
+            </thead>
+            <tbody>
+              {consistency.checked_markups.map((m, idx) => (
+                <tr
+                  key={`${m.markup_index}-${idx}`}
+                  className="border-b align-top"
+                >
+                  <td className="p-2 font-semibold text-slate-700">{m.subject}</td>
+                  <td className="p-2 uppercase text-slate-500 font-bold">{m.role}</td>
+                  <td className="p-2 text-center font-mono">{m.connectors || "—"}</td>
+                  <td className="p-2 text-center font-bold font-mono text-indigo-700">{m.expected}</td>
+                  <td className="p-2 text-red-700">
+                    <ListText items={m.issues || []} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TerminatorSpecificationConsistencyDetail({
+  consistency,
+}: {
+  consistency?: TerminatorSpecificationConsistency;
+}) {
+  if (!consistency) {
+    return null;
+  }
+
+  const hasIssue = consistency.status === "needs_review";
+
+  return (
+    <div className="mb-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
+      <h3 className="mb-3 font-semibold">Terminator Specification Consistency</h3>
+
+      <div className="mb-4 grid gap-4 md:grid-cols-4">
+        <EvidenceBlock
+          title="Status"
+          items={[consistency.status]}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Issues"
+          items={consistency.issues}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Checked Markups"
+          items={[String(consistency.checked_markups?.length || 0)]}
+        />
+      </div>
+
+      {consistency.checked_markups?.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b bg-slate-50 uppercase tracking-wide text-slate-500">
+                <th className="p-2">Markup Details</th>
+                <th className="p-2">Role</th>
+                <th className="p-2 text-center">Conductors</th>
+                <th className="p-2 text-center">Found Terminators</th>
+                <th className="p-2 text-center">Expected</th>
+                <th className="p-2 text-red-700">Issues</th>
+              </tr>
+            </thead>
+            <tbody>
+              {consistency.checked_markups.map((m, idx) => (
+                <tr
+                  key={`${m.markup_index}-${idx}`}
+                  className="border-b align-top"
+                >
+                  <td className="p-2 font-semibold text-slate-700">{m.subject}</td>
+                  <td className="p-2 uppercase text-slate-500 font-bold">{m.role}</td>
+                  <td className="p-2 text-center font-bold">{m.conductors}</td>
+                  <td className="p-2 text-center font-mono">{m.terminators || "—"}</td>
+                  <td className="p-2 text-center font-bold font-mono text-indigo-700">{m.expected}</td>
+                  <td className="p-2 text-red-700 font-semibold">
+                    <ListText items={m.issues || []} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
