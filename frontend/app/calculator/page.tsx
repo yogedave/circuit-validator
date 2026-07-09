@@ -1186,6 +1186,8 @@ export default function ConduitCalculator() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [projectPackages, setProjectPackages] = useState<any[]>([]);
   const [loadingProject, setLoadingProject] = useState<boolean>(false);
+  const [openFailedConduits, setOpenFailedConduits] = useState<boolean>(true);
+  const [openPassedConduits, setOpenPassedConduits] = useState<boolean>(false);
 
   // Available sizes for the selected conduit type
   const availableConduitSizes = useMemo(() => {
@@ -1449,7 +1451,7 @@ export default function ConduitCalculator() {
 
   return (
     <main className="min-h-screen bg-[#F0F2F5] p-6 text-slate-800 font-sans">
-      <div className="mx-auto max-w-6xl">
+      <div className="mx-auto max-w-[1400px]">
         {/* Navigation Top Bar */}
         <div className="mb-6 flex justify-between items-center">
           <Link
@@ -1840,78 +1842,224 @@ export default function ConduitCalculator() {
                 No conduit packages found in this project.
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-                <table className="w-full border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-500">
-                      <th className="p-3">Package / ITEM-ID</th>
-                      <th className="p-3">Conduit</th>
-                      <th className="p-3">Conductors Summary</th>
-                      <th className="p-3 text-center">Wires</th>
-                      <th className="p-3 text-right">NEC Fill %</th>
-                      <th className="p-3 text-center">NEC Status</th>
-                      <th className="p-3 text-right">Utility Fill %</th>
-                      <th className="p-3 text-center">Utility Status</th>
-                      <th className="p-3 text-center">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {conduitFills.map((item: any) => (
-                      <tr key={item.packageKey} className="border-b hover:bg-slate-50/50 transition">
-                        <td className="p-3 font-semibold text-slate-700">{item.packageKey}</td>
-                        <td className="p-3 font-medium text-slate-600">{item.conduitDisplay}</td>
-                        <td className="p-3 text-slate-500 max-w-xs truncate" title={item.conductorsDisplay}>
-                          {item.conductorsDisplay}
-                        </td>
-                        <td className="p-3 text-center text-slate-600 font-medium">{item.totalWireCount}</td>
-                        <td className="p-3 text-right font-mono font-semibold text-slate-700">
-                          {item.necFillPercent.toFixed(1)}% / {item.necMaxAllowedPercent}%
-                        </td>
-                        <td className="p-3 text-center">
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                              item.necCompliant
-                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                : "bg-red-50 text-red-700 border border-red-200"
-                            }`}
-                          >
-                            {item.necCompliant ? "Pass" : "Fail"}
-                          </span>
-                        </td>
-                        <td className="p-3 text-right font-mono font-semibold text-slate-700">
-                          {item.utilityConduitArea > 0 ? (
-                            `${item.utilityFillPercent.toFixed(1)}% / ${item.utilityMaxAllowedPercent}%`
-                          ) : (
-                            <span className="text-slate-400 font-normal">N/A</span>
-                          )}
-                        </td>
-                        <td className="p-3 text-center">
-                          {item.utilityConduitArea > 0 ? (
-                            <span
-                              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                                item.utilityCompliant
-                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                  : "bg-red-50 text-red-700 border border-red-200"
-                              }`}
-                            >
-                              {item.utilityCompliant ? "Pass" : "Fail"}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400 text-xs">—</span>
-                          )}
-                        </td>
-                        <td className="p-3 text-center">
-                          <button
-                            onClick={() => handleLoadPackage(item)}
-                            className="rounded bg-[#8C6D58] hover:bg-[#7D5F4A] text-white px-3 py-1.5 text-xs font-bold shadow-sm transition"
-                          >
-                            Load to Calculator
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="space-y-6">
+                {/* SECTION 1: Overloaded Conduits Accordion */}
+                <div className="border border-red-200 rounded-xl bg-white shadow-sm overflow-hidden">
+                  <button
+                    onClick={() => setOpenFailedConduits(!openFailedConduits)}
+                    className="w-full flex items-center justify-between p-5 hover:bg-slate-50 transition duration-150 text-left focus:outline-none"
+                  >
+                    <div>
+                      <h3 className="text-lg font-bold text-red-900 flex items-center gap-2">
+                        <span>⚠️ Overloaded Conduits / Needs Review</span>
+                        <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-bold text-red-800">
+                          {conduitFills.filter((item: any) => !item.necCompliant || (item.utilityConduitArea > 0 && !item.utilityCompliant)).length}
+                        </span>
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Conduits that exceed maximum allowed fill area limits (40% for NEC, 60% for Utility).
+                      </p>
+                    </div>
+                    <span className="text-slate-400 text-lg">
+                      {openFailedConduits ? "▲" : "▼"}
+                    </span>
+                  </button>
+
+                  {openFailedConduits && (
+                    <div className="p-5 border-t border-slate-100 bg-slate-50/20">
+                      {conduitFills.filter((item: any) => !item.necCompliant || (item.utilityConduitArea > 0 && !item.utilityCompliant)).length === 0 ? (
+                        <div className="py-8 text-center text-sm font-medium text-emerald-600 bg-emerald-50/50 rounded-lg border border-emerald-100">
+                          🎉 Excellent! No overloaded conduits found in this project.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                          <table className="w-full border-collapse text-left text-sm">
+                            <thead>
+                              <tr className="border-b bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-500">
+                                <th className="p-3">Package / ITEM-ID</th>
+                                <th className="p-3">Conduit</th>
+                                <th className="p-3">Conductors Summary</th>
+                                <th className="p-3 text-center">Wires</th>
+                                <th className="p-3 text-right">NEC Fill %</th>
+                                <th className="p-3 text-center">NEC Status</th>
+                                <th className="p-3 text-right">Utility Fill %</th>
+                                <th className="p-3 text-center">Utility Status</th>
+                                <th className="p-3 text-center">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {conduitFills
+                                .filter((item: any) => !item.necCompliant || (item.utilityConduitArea > 0 && !item.utilityCompliant))
+                                .map((item: any) => (
+                                  <tr key={item.packageKey} className="border-b hover:bg-slate-50/50 transition">
+                                    <td className="p-3 font-semibold text-slate-700">{item.packageKey}</td>
+                                    <td className="p-3 font-medium text-slate-600">{item.conduitDisplay}</td>
+                                    <td className="p-3 text-slate-500 max-w-xs truncate" title={item.conductorsDisplay}>
+                                      {item.conductorsDisplay}
+                                    </td>
+                                    <td className="p-3 text-center text-slate-600 font-medium">{item.totalWireCount}</td>
+                                    <td className="p-3 text-right font-mono font-semibold text-slate-700">
+                                      {item.necFillPercent.toFixed(1)}% / {item.necMaxAllowedPercent}%
+                                    </td>
+                                    <td className="p-3 text-center">
+                                      <span
+                                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                          item.necCompliant
+                                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                            : "bg-red-50 text-red-700 border border-red-200"
+                                        }`}
+                                      >
+                                        {item.necCompliant ? "Pass" : "Fail"}
+                                      </span>
+                                    </td>
+                                    <td className="p-3 text-right font-mono font-semibold text-slate-700">
+                                      {item.utilityConduitArea > 0 ? (
+                                        `${item.utilityFillPercent.toFixed(1)}% / ${item.utilityMaxAllowedPercent}%`
+                                      ) : (
+                                        <span className="text-slate-400 font-normal">N/A</span>
+                                      )}
+                                    </td>
+                                    <td className="p-3 text-center">
+                                      {item.utilityConduitArea > 0 ? (
+                                        <span
+                                          className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                            item.utilityCompliant
+                                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                              : "bg-red-50 text-red-700 border border-red-200"
+                                          }`}
+                                        >
+                                          {item.utilityCompliant ? "Pass" : "Fail"}
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400 text-xs">—</span>
+                                      )}
+                                    </td>
+                                    <td className="p-3 text-center">
+                                      <button
+                                        onClick={() => handleLoadPackage(item)}
+                                        className="rounded bg-[#8C6D58] hover:bg-[#7D5F4A] text-white px-3 py-1.5 text-xs font-bold shadow-sm transition"
+                                      >
+                                        Load
+                                      </button>
+                                    </td>
+                                  </tr>
+                                ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* SECTION 2: Passed / Compliant Conduits Accordion */}
+                <div className="border border-green-200 rounded-xl bg-white shadow-sm overflow-hidden">
+                  <button
+                    onClick={() => setOpenPassedConduits(!openPassedConduits)}
+                    className="w-full flex items-center justify-between p-5 hover:bg-slate-50 transition duration-150 text-left focus:outline-none"
+                  >
+                    <div>
+                      <h3 className="text-lg font-bold text-green-900 flex items-center gap-2">
+                        <span>✅ Compliant Conduits</span>
+                        <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-bold text-green-800">
+                          {conduitFills.filter((item: any) => item.necCompliant && (item.utilityConduitArea === 0 || item.utilityCompliant)).length}
+                        </span>
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Conduits that are valid and compliant under both standards.
+                      </p>
+                    </div>
+                    <span className="text-slate-400 text-lg">
+                      {openPassedConduits ? "▲" : "▼"}
+                    </span>
+                  </button>
+
+                  {openPassedConduits && (
+                    <div className="p-5 border-t border-slate-100 bg-slate-50/20">
+                      {conduitFills.filter((item: any) => item.necCompliant && (item.utilityConduitArea === 0 || item.utilityCompliant)).length === 0 ? (
+                        <div className="py-8 text-center text-sm font-medium text-slate-400">
+                          No compliant conduits found in this project.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                          <table className="w-full border-collapse text-left text-sm">
+                            <thead>
+                              <tr className="border-b bg-slate-50 text-xs font-bold uppercase tracking-wide text-slate-500">
+                                <th className="p-3">Package / ITEM-ID</th>
+                                <th className="p-3">Conduit</th>
+                                <th className="p-3">Conductors Summary</th>
+                                <th className="p-3 text-center">Wires</th>
+                                <th className="p-3 text-right">NEC Fill %</th>
+                                <th className="p-3 text-center">NEC Status</th>
+                                <th className="p-3 text-right">Utility Fill %</th>
+                                <th className="p-3 text-center">Utility Status</th>
+                                <th className="p-3 text-center">Actions</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {conduitFills
+                                .filter((item: any) => item.necCompliant && (item.utilityConduitArea === 0 || item.utilityCompliant))
+                                .map((item: any) => (
+                                  <tr key={item.packageKey} className="border-b hover:bg-slate-50/50 transition">
+                                    <td className="p-3 font-semibold text-slate-700">{item.packageKey}</td>
+                                    <td className="p-3 font-medium text-slate-600">{item.conduitDisplay}</td>
+                                    <td className="p-3 text-slate-500 max-w-xs truncate" title={item.conductorsDisplay}>
+                                      {item.conductorsDisplay}
+                                    </td>
+                                    <td className="p-3 text-center text-slate-600 font-medium">{item.totalWireCount}</td>
+                                    <td className="p-3 text-right font-mono font-semibold text-slate-700">
+                                      {item.necFillPercent.toFixed(1)}% / {item.necMaxAllowedPercent}%
+                                    </td>
+                                    <td className="p-3 text-center">
+                                      <span
+                                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                          item.necCompliant
+                                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                            : "bg-red-50 text-red-700 border border-red-200"
+                                        }`}
+                                      >
+                                        {item.necCompliant ? "Pass" : "Fail"}
+                                      </span>
+                                    </td>
+                                    <td className="p-3 text-right font-mono font-semibold text-slate-700">
+                                      {item.utilityConduitArea > 0 ? (
+                                        `${item.utilityFillPercent.toFixed(1)}% / ${item.utilityMaxAllowedPercent}%`
+                                      ) : (
+                                        <span className="text-slate-400 font-normal">N/A</span>
+                                      )}
+                                    </td>
+                                    <td className="p-3 text-center">
+                                      {item.utilityConduitArea > 0 ? (
+                                        <span
+                                          className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                            item.utilityCompliant
+                                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                              : "bg-red-50 text-red-700 border border-red-200"
+                                          }`}
+                                        >
+                                          {item.utilityCompliant ? "Pass" : "Fail"}
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400 text-xs">—</span>
+                                      )}
+                                    </td>
+                                    <td className="p-3 text-center">
+                                      <button
+                                        onClick={() => handleLoadPackage(item)}
+                                        className="rounded bg-[#8C6D58] hover:bg-[#7D5F4A] text-white px-3 py-1.5 text-xs font-bold shadow-sm transition"
+                                      >
+                                        Load
+                                      </button>
+                                    </td>
+                                  </tr>
+                                ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
