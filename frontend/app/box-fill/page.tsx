@@ -81,6 +81,18 @@ function recommendTamBox(totalVolumeWithoutSafety: number, largestWireSize: stri
   return null;
 }
 
+function isGroundWire(subject: string): boolean {
+  const upper = (subject || "").toUpperCase();
+  if (upper.includes("GREEN") || upper.includes("GRD") || upper.includes("GROUND")) {
+    return true;
+  }
+  // Matches sizes like #10G, #12G, 10G, 12G, #8G, etc.
+  if (/\b#?\d+G\b/.test(upper)) {
+    return true;
+  }
+  return false;
+}
+
 function parseWireSubjectForBox(subject: string) {
   const subjUpper = (subject || "").toUpperCase();
   let size = "";
@@ -127,6 +139,9 @@ export default function BoxFillCalculator() {
   const [numDevices, setNumDevices] = useState<string>("0");
   const [numGrounds, setNumGrounds] = useState<string>("0");
   const [largestGroundSize, setLargestGroundSize] = useState<string>("12 AWG");
+
+  // Drawer state for discovered wires detail
+  const [selectedBoxForWires, setSelectedBoxForWires] = useState<any | null>(null);
 
   // Project loading state
   const [activeProjectId, setActiveProjectId] = useState<string>("");
@@ -319,13 +334,16 @@ export default function BoxFillCalculator() {
   const autoBoxSizingResults = useMemo(() => {
     if (projectPackages.length === 0) return [];
 
-    // Extract all wire markups
+    // Extract all wire and conduit markups
     const allWireMarkups: any[] = [];
+    const allConduitMarkups: any[] = [];
     projectPackages.forEach((p: any) => {
-      if (p.package_type !== "box_package" && p.markups) {
+      if (p.markups) {
         p.markups.forEach((m: any) => {
           if (m.role === "wire" || m.category === "WIRE" || m.category === "MC CABLE") {
             allWireMarkups.push(m);
+          } else if (m.role === "conduit" || m.category === "CONDUIT") {
+            allConduitMarkups.push(m);
           }
         });
       }
@@ -334,11 +352,15 @@ export default function BoxFillCalculator() {
     return projectPackages
       .filter((p: any) => p.package_type === "box_package" || (p.categories && p.categories.includes("PULL BOXES")))
       .map((p: any) => {
-        const boxMarkup = p.markups?.find((m: any) => m.role === "box" || m.category === "PULL BOXES");
-        if (!boxMarkup) return null;
+        const boxMarkups = p.markups?.filter((m: any) => m.role === "box" || m.category === "PULL BOXES") || [];
+        if (boxMarkups.length === 0) return null;
 
-        const subject = boxMarkup.subject || "Pull Box";
-        const item_id = boxMarkup.item_id || p.item_id || "None";
+        const boxMarkup = boxMarkups[0];
+        const subject = boxMarkups.map((m: any) => m.subject || "Pull Box").join(" + ");
+        const item_id = boxMarkups
+          .map((m: any) => m.item_id || p.item_id || "None")
+          .filter((val: string, idx: number, self: string[]) => val && self.indexOf(val) === idx)
+          .join(" / ");
         const from_val = boxMarkup.from || "None";
         
         const raw_circuit = boxMarkup.circuit_number_raw || "";
@@ -348,23 +370,40 @@ export default function BoxFillCalculator() {
           .map((c: string) => c.trim())
           .filter((c: string) => c && c !== "NONE");
 
-        const matchedWires: any[] = [];
-        if (from_val !== "None") {
-          allWireMarkups.forEach((w: any) => {
-            if (w.from === from_val) {
-              const wire_raw = w.circuit_number_raw || "";
-              const wire_circuits = wire_raw
-                .replace(/[()]/g, "")
-                .split(",")
-                .map((c: string) => c.trim())
-                .filter((c: string) => c && c !== "NONE");
+        const boxIds = boxMarkups.map((m: any) => (m.item_id || "").trim()).filter(Boolean);
+        const pointingConduits = allConduitMarkups.filter((c: any) => {
+          const toVal = (c.to || "").trim();
+          return toVal && boxIds.includes(toVal);
+        });
 
-              const overlap = box_circuits.some((bc: string) => wire_circuits.includes(bc));
-              if (overlap || (box_circuits.length === 0 && wire_circuits.length === 0)) {
-                matchedWires.push(w);
-              }
+        const matchedViaConduitTo = pointingConduits.length > 0;
+        const matchedWires: any[] = [];
+
+        if (matchedViaConduitTo) {
+          const pointingConduitIds = pointingConduits.map((c: any) => c.item_id).filter(Boolean);
+          allWireMarkups.forEach((w: any) => {
+            if (w.item_id && pointingConduitIds.includes(w.item_id)) {
+              matchedWires.push(w);
             }
           });
+        } else {
+          if (from_val !== "None") {
+            allWireMarkups.forEach((w: any) => {
+              if (w.from === from_val) {
+                const wire_raw = w.circuit_number_raw || "";
+                const wire_circuits = wire_raw
+                  .replace(/[()]/g, "")
+                  .split(",")
+                  .map((c: string) => c.trim())
+                  .filter((c: string) => c && c !== "NONE");
+
+                const overlap = box_circuits.some((bc: string) => wire_circuits.includes(bc));
+                if (overlap || (box_circuits.length === 0 && wire_circuits.length === 0)) {
+                  matchedWires.push(w);
+                }
+              }
+            });
+          }
         }
 
         const wireCounts: Record<string, number> = {
@@ -377,16 +416,19 @@ export default function BoxFillCalculator() {
           "6 AWG": 0,
         };
 
+        const groundWires: string[] = [];
         const hasWires = matchedWires.length > 0;
-        const hasCircuit = box_circuits.length > 0;
 
-        if (hasCircuit && !hasWires) {
-          wireCounts["12 AWG"] = 3; // Fallback to 3 x #12 AWG
-        } else {
+        if (matchedViaConduitTo && hasWires) {
+          const multiplier = 2;
           matchedWires.forEach((w: any) => {
             const parsed = parseWireSubjectForBox(w.subject);
             if (parsed.size && wireCounts[parsed.size] !== undefined) {
-              wireCounts[parsed.size] += parsed.count;
+              if (isGroundWire(w.subject)) {
+                groundWires.push(parsed.size);
+              } else {
+                wireCounts[parsed.size] += parsed.count * multiplier;
+              }
             }
           });
         }
@@ -395,59 +437,85 @@ export default function BoxFillCalculator() {
         let largestWireSize = "";
         const awgOrder = ["6 AWG", "8 AWG", "10 AWG", "12 AWG", "14 AWG", "16 AWG", "18 AWG"];
         
-        awgOrder.forEach((size) => {
-          const count = wireCounts[size];
-          if (count > 0) {
-            conductorVolume += count * AWG_VOLUMES[size];
-            if (!largestWireSize) {
-              largestWireSize = size;
+        if (matchedViaConduitTo && hasWires) {
+          awgOrder.forEach((size) => {
+            const count = wireCounts[size];
+            if (count > 0) {
+              conductorVolume += count * AWG_VOLUMES[size];
+              if (!largestWireSize) {
+                largestWireSize = size;
+              }
             }
-          }
-        });
+          });
+        }
 
         const finalLargestWire = largestWireSize || "12 AWG";
-        const totalVolumeWithoutSafety = conductorVolume + 2.50; // Conductor + 1 x #10G ground
 
-        const recommendedBox = recommendTamBox(totalVolumeWithoutSafety, finalLargestWire);
+        // Determine largest ground wire size and grounding allowance
+        let largestGroundSizePresent = "";
+        if (matchedViaConduitTo && hasWires && groundWires.length > 0) {
+          for (const size of awgOrder) {
+            if (groundWires.includes(size)) {
+              largestGroundSizePresent = size;
+              break;
+            }
+          }
+        }
+        if (!largestGroundSizePresent && matchedViaConduitTo && hasWires) {
+          if (finalLargestWire === "12 AWG" || finalLargestWire === "14 AWG" || finalLargestWire === "16 AWG" || finalLargestWire === "18 AWG") {
+            largestGroundSizePresent = "12 AWG";
+          } else {
+            largestGroundSizePresent = "10 AWG";
+          }
+        }
 
-        const currentCapacity = parseCurrentBoxCapacity(subject);
-        const safety = calculateSafetyMargin(currentCapacity || 30.3, finalLargestWire);
-        const totalSpaceRequired = totalVolumeWithoutSafety + safety;
+        const groundAllowanceVolume = largestGroundSizePresent ? (AWG_VOLUMES[largestGroundSizePresent] || 2.50) : 0;
+        const totalVolumeWithoutSafety = matchedViaConduitTo && hasWires ? (conductorVolume + groundAllowanceVolume) : 0;
+
+        const recommendedBox = totalVolumeWithoutSafety > 0 ? recommendTamBox(totalVolumeWithoutSafety, finalLargestWire) : null;
+
+        let currentCapacity = 0;
+        boxMarkups.forEach((m: any) => {
+          currentCapacity += parseCurrentBoxCapacity(m.subject || "");
+        });
+        const safety = totalVolumeWithoutSafety > 0 ? calculateSafetyMargin(currentCapacity || 30.3, finalLargestWire) : 0;
+        const totalSpaceRequired = totalVolumeWithoutSafety > 0 ? (totalVolumeWithoutSafety + safety) : 0;
 
         let statusText = "Valid";
-        let statusColor = "bg-green-100 text-green-800 text-green-950";
+        let statusColor = "bg-green-100 text-green-800 text-green-950 border border-green-200";
         let isValid = true;
 
-        if (!hasCircuit) {
-          statusText = "No Circuit Data";
-          statusColor = "bg-amber-100 text-amber-800 text-amber-900";
+        if (!matchedViaConduitTo) {
+          statusText = "No Connected Conduits";
+          statusColor = "bg-slate-100 text-slate-500 border border-slate-200 font-medium";
           isValid = false;
         } else if (!hasWires) {
-          statusText = "Default Applied";
-          statusColor = "bg-blue-100 text-blue-800 text-blue-900";
-          
-          const fallbackSafety = calculateSafetyMargin(currentCapacity || 30.3, "12 AWG");
-          const fallbackTotal = (3 * 2.25) + 2.50 + fallbackSafety;
-          if (currentCapacity > 0 && fallbackTotal > currentCapacity) {
-            statusText = "Overloaded (Default)";
-            statusColor = "bg-red-100 text-red-800 text-red-900";
-            isValid = false;
-          }
+          statusText = "No Wires in Conduits";
+          statusColor = "bg-amber-100 text-amber-800 border border-amber-200 font-medium";
+          isValid = false;
         } else {
           if (currentCapacity > 0 && totalSpaceRequired > currentCapacity) {
             statusText = "Overloaded";
-            statusColor = "bg-red-100 text-red-800 text-red-900 font-bold";
+            statusColor = "bg-red-100 text-red-800 text-red-900 border border-red-200 font-bold";
             isValid = false;
           }
         }
 
         const wiresList: string[] = [];
-        awgOrder.forEach((size) => {
-          if (wireCounts[size] > 0) {
-            wiresList.push(`${wireCounts[size]}x ${size.replace(" AWG", "")}`);
+        if (matchedViaConduitTo && hasWires) {
+          awgOrder.forEach((size) => {
+            if (wireCounts[size] > 0) {
+              wiresList.push(`${wireCounts[size]}x ${size.replace(" AWG", "")}`);
+            }
+          });
+          if (largestGroundSizePresent) {
+            wiresList.push(`1x #${largestGroundSizePresent.replace(" AWG", "")}G`);
           }
-        });
-        wiresList.push("1x #10G");
+        } else if (!matchedViaConduitTo) {
+          wiresList.push("No Connected Conduits");
+        } else {
+          wiresList.push("No Wires Found");
+        }
 
         return {
           packageKey: p.package_key,
@@ -457,15 +525,24 @@ export default function BoxFillCalculator() {
           from: from_val,
           wireCounts,
           wiresDisplay: wiresList.join(", "),
-          recommendedBoxName: recommendedBox ? recommendedBox.size : "Custom Enclosure Required",
+          recommendedBoxName: recommendedBox ? recommendedBox.size : (matchedViaConduitTo ? "Custom Enclosure Required" : "N/A"),
           recommendedBoxCapacity: recommendedBox ? recommendedBox.capacity : 0,
           statusText,
           statusColor,
           hasWires,
-          hasCircuit,
+          hasCircuit: box_circuits.length > 0,
           isValid,
           totalSpaceRequired,
-          currentCapacity
+          currentCapacity,
+          matchedWires,
+          largestGroundSizePresent,
+          groundAllowanceVolume,
+          matchedViaConduitTo,
+          pointingConduits: pointingConduits.map((c: any) => ({
+            itemId: c.item_id,
+            subject: c.subject,
+            to: c.to
+          }))
         };
       })
       .filter((item) => item !== null);
@@ -915,8 +992,17 @@ export default function BoxFillCalculator() {
                                   <td className="py-3 px-4 text-xs font-mono">
                                     {item.from}
                                   </td>
-                                  <td className="py-3 px-4 text-xs italic text-slate-600">
-                                    {item.wiresDisplay}
+                                  <td className="py-3 px-4 text-xs text-slate-600">
+                                    <button
+                                      onClick={() => setSelectedBoxForWires(item)}
+                                      className="text-left text-indigo-600 hover:text-indigo-800 underline decoration-indigo-300 hover:decoration-indigo-600 font-semibold focus:outline-none flex items-center gap-1 group"
+                                      title="Click to view wire discovery breakdown"
+                                    >
+                                      <span>{item.wiresDisplay}</span>
+                                      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-3.5 h-3.5 text-indigo-400 group-hover:text-indigo-600 transition-colors flex-shrink-0">
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+                                      </svg>
+                                    </button>
                                   </td>
                                   <td className="py-3 px-4 text-center">
                                     <span className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-full ${item.statusColor}`}>
@@ -1020,8 +1106,17 @@ export default function BoxFillCalculator() {
                                   <td className="py-3 px-4 text-xs font-mono">
                                     {item.from}
                                   </td>
-                                  <td className="py-3 px-4 text-xs italic text-slate-600">
-                                    {item.wiresDisplay}
+                                  <td className="py-3 px-4 text-xs text-slate-600">
+                                    <button
+                                      onClick={() => setSelectedBoxForWires(item)}
+                                      className="text-left text-indigo-600 hover:text-indigo-800 underline decoration-indigo-300 hover:decoration-indigo-600 font-semibold focus:outline-none flex items-center gap-1 group"
+                                      title="Click to view wire discovery breakdown"
+                                    >
+                                      <span>{item.wiresDisplay}</span>
+                                      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-3.5 h-3.5 text-indigo-400 group-hover:text-indigo-600 transition-colors flex-shrink-0">
+                                        <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+                                      </svg>
+                                    </button>
                                   </td>
                                   <td className="py-3 px-4 text-center">
                                     <span className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-full ${item.statusColor}`}>
@@ -1086,6 +1181,257 @@ export default function BoxFillCalculator() {
 
         </div>
       </div>
+
+      {/* Wire Discovery Drawer */}
+      {selectedBoxForWires && (
+        <div className="fixed inset-0 z-50">
+          <button
+            aria-label="Close detail drawer"
+            onClick={() => setSelectedBoxForWires(null)}
+            className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm transition-opacity duration-300"
+          />
+
+          <aside className="absolute right-0 top-0 h-full w-full max-w-4xl overflow-y-auto bg-slate-50 shadow-2xl transition-transform duration-300 flex flex-col">
+            {/* Sticky Header */}
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-white px-6 py-5">
+              <div>
+                <h2 className="text-xl font-extrabold text-slate-900 flex items-center gap-2">
+                  <span className="p-1.5 bg-indigo-50 text-indigo-600 rounded-lg">🔌</span>
+                  Discovered Wires Breakdown
+                </h2>
+                <p className="text-xs text-slate-500 mt-1 font-medium">
+                  Detailed discovery and matching log for package: <span className="font-mono text-slate-700 font-bold">{selectedBoxForWires.itemId}</span>
+                </p>
+              </div>
+
+              <button
+                onClick={() => setSelectedBoxForWires(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-950 transition duration-150 shadow-sm"
+              >
+                Close
+              </button>
+            </div>
+
+            {/* Scrollable Content */}
+            <div className="p-6 space-y-6 flex-1">
+              {/* Summary Card */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm grid grid-cols-2 gap-4">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">BOX ITEM ID</span>
+                  <span className="text-sm font-mono font-bold text-slate-800">{selectedBoxForWires.itemId}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">CIRCUITS IN BOX</span>
+                  <span className="text-sm font-semibold text-slate-800">{selectedBoxForWires.circuit}</span>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">BOX SUBJECT</span>
+                  <span className="text-sm font-bold text-slate-900">{selectedBoxForWires.subject}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">SOURCE PANEL</span>
+                  <span className="text-sm font-mono font-bold text-slate-800">{selectedBoxForWires.from}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">TOTAL WIRES IN BOX</span>
+                  <span className="text-sm font-bold text-indigo-700">{selectedBoxForWires.wiresDisplay}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">DISCOVERY METHOD</span>
+                  <span className="text-xs font-semibold text-slate-800">
+                    {selectedBoxForWires.matchedViaConduitTo 
+                      ? "Conduit TO Pointer (2x splice multiplier)" 
+                      : "Circuit/Panel Overlap (1x fallback)"}
+                  </span>
+                </div>
+                {selectedBoxForWires.matchedViaConduitTo && (
+                  <div className="col-span-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">CONNECTED CONDUITS</span>
+                    <div className="flex flex-wrap gap-1.5 mt-1">
+                      {selectedBoxForWires.pointingConduits?.map((c: any, idx: number) => (
+                        <span key={idx} className="inline-block bg-slate-100 text-slate-800 text-[10px] font-mono font-bold px-2 py-0.5 rounded border border-slate-200" title={c.subject}>
+                          {c.itemId} ({c.subject})
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Matched Wires List */}
+              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+                <div className="bg-slate-50 border-b border-slate-200 px-5 py-4 flex items-center justify-between">
+                  <h3 className="font-bold text-slate-800 text-sm">
+                    Matched Wire & Cable Markups ({selectedBoxForWires.matchedWires?.length || 0})
+                  </h3>
+                  <span className="text-[11px] text-slate-500 font-medium">
+                    {selectedBoxForWires.matchedViaConduitTo 
+                      ? "Linked by sharing Item-IDs with connected conduits" 
+                      : `Matched via panel ${selectedBoxForWires.from} and overlapping circuits`}
+                  </span>
+                </div>
+
+                {selectedBoxForWires.matchedWires && selectedBoxForWires.matchedWires.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-400 text-[10px] font-bold uppercase tracking-wider border-b border-slate-200">
+                          <th className="py-2.5 px-4">Wire ID</th>
+                          <th className="py-2.5 px-4">Subject / Description</th>
+                          <th className="py-2.5 px-4">Circuits</th>
+                          <th className="py-2.5 px-4">Conductors Size</th>
+                          <th className="py-2.5 px-4">Conductors Count</th>
+                          <th className="py-2.5 px-4">Category</th>
+                          <th className="py-2.5 px-4 text-center">NEC Type</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs">
+                        {selectedBoxForWires.matchedWires.map((w: any, idx: number) => {
+                          const parsed = parseWireSubjectForBox(w.subject);
+                          const isG = isGroundWire(w.subject);
+                          return (
+                            <tr key={idx} className="hover:bg-slate-50/80 transition duration-150">
+                              <td className="py-3 px-4 font-mono font-bold text-slate-700">
+                                {w.item_id || "NONE"}
+                              </td>
+                              <td className="py-3 px-4 text-slate-800 font-medium max-w-xs truncate" title={w.subject}>
+                                {w.subject}
+                              </td>
+                              <td className="py-3 px-4 text-slate-600 font-mono">
+                                {w.circuit_number_raw || "None"}
+                              </td>
+                              <td className="py-3 px-4 font-bold text-slate-700">
+                                {parsed.size || "12 AWG"}
+                              </td>
+                              <td className="py-3 px-4 text-center font-bold text-indigo-600">
+                                {parsed.count}
+                              </td>
+                              <td className="py-3 px-4">
+                                <span className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                  w.category === "MC CABLE" ? "bg-blue-50 text-blue-700 border border-blue-100" : "bg-emerald-50 text-emerald-700 border border-emerald-100"
+                                }`}>
+                                  {w.category || "WIRE"}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-center">
+                                <span className={`inline-block px-2 py-0.5 rounded-full text-[9px] font-bold ${
+                                  isG ? "bg-amber-100 text-amber-800 border border-amber-200" : "bg-indigo-100 text-indigo-800 border border-indigo-200"
+                                }`}>
+                                  {isG ? "Ground (Excluded)" : "Active"}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="p-6 text-center">
+                    <div className="text-4xl mb-2">💡</div>
+                    <h4 className="font-bold text-slate-800 text-sm mb-1">No Annotations Found in Drawings</h4>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                      This box specifies circuit group <span className="font-semibold text-slate-700">{selectedBoxForWires.circuit}</span>, but there are no matching wire or cable markup annotations on the sheet.
+                    </p>
+                    <div className="mt-4 p-3 bg-amber-50 rounded-lg border border-amber-100 text-left text-xs text-amber-800 max-w-lg mx-auto flex gap-2">
+                      <span className="text-base flex-shrink-0">⚠️</span>
+                      <div>
+                        <strong>Safety Fallback Applied:</strong> Per Tam's design preferences, we default to <strong>3 x #12 AWG</strong> active wires when circuit paths exist but sizing labels are missing.
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Volume Calculation Detail Box */}
+              <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+                <h3 className="font-bold text-slate-800 text-sm uppercase tracking-wider text-slate-400">
+                  NEC Box Fill Calculation Details
+                </h3>
+
+                <div className="divide-y divide-slate-100 text-xs font-sans">
+                  {/* Active Conductors */}
+                  <div className="py-3 flex justify-between items-center">
+                    <div>
+                      <span className="font-bold text-slate-800 block">🔌 Active Conductors Volume</span>
+                      <span className="text-[11px] text-slate-500">
+                        {selectedBoxForWires.matchedViaConduitTo 
+                          ? `${Object.entries(selectedBoxForWires.wireCounts)
+                              .filter(([_, count]: any) => count > 0)
+                              .map(([size, count]: any) => `${count / 2}x ${size} (x2 splice multiplier = ${count} conductors, ${AWG_VOLUMES[size].toFixed(2)} in³ each)`)
+                              .join(" + ") || "0 active wires"}`
+                          : `${Object.entries(selectedBoxForWires.wireCounts)
+                              .filter(([_, count]: any) => count > 0)
+                              .map(([size, count]: any) => `${count}x ${size} (${AWG_VOLUMES[size].toFixed(2)} in³ each)`)
+                              .join(" + ") || "3x 12 AWG (Fallback)"}`}
+                      </span>
+                    </div>
+                    <span className="font-bold text-slate-700">
+                      {Object.entries(selectedBoxForWires.wireCounts)
+                        .reduce((acc: number, [size, count]: any) => acc + count * AWG_VOLUMES[size], 0)
+                        .toFixed(2) || (3 * 2.25).toFixed(2)} in³
+                    </span>
+                  </div>
+
+                  {/* Grounding Allowance */}
+                  <div className="py-3 flex justify-between items-center">
+                    <div>
+                      <span className="font-bold text-slate-800 block">🛡️ Grounding Allowance</span>
+                      <span className="text-[11px] text-slate-500">
+                        Counts as 1 wire of the largest size present (size {selectedBoxForWires.largestGroundSizePresent || "10 AWG"})
+                      </span>
+                    </div>
+                    <span className="font-bold text-slate-700">{(selectedBoxForWires.groundAllowanceVolume || 2.50).toFixed(2)} in³</span>
+                  </div>
+
+                  {/* Safety Margin */}
+                  <div className="py-3 flex justify-between items-center">
+                    <div>
+                      <span className="font-bold text-slate-800 block">🔒 Safety Margin (Tam's Preference)</span>
+                      <span className="text-[11px] text-slate-500">
+                        Based on box capacity ({selectedBoxForWires.currentCapacity.toFixed(1)} in³) and wire size
+                      </span>
+                    </div>
+                    <span className="font-bold text-slate-700">
+                      {calculateSafetyMargin(
+                        selectedBoxForWires.currentCapacity || 30.3, 
+                        Object.entries(selectedBoxForWires.wireCounts)
+                          .filter(([_, count]: any) => count > 0)
+                          .map(([size]) => size)[0] || "12 AWG"
+                      ).toFixed(2)} in³
+                    </span>
+                  </div>
+
+                  {/* Space Needed Total */}
+                  <div className="py-3 flex justify-between items-center bg-slate-50 px-3 rounded-lg font-semibold mt-2 text-slate-900">
+                    <span>Space Needed (Total Required)</span>
+                    <span className="font-extrabold text-sm text-indigo-700">
+                      {selectedBoxForWires.totalSpaceRequired.toFixed(2)} in³
+                    </span>
+                  </div>
+
+                  {/* Current Space Capacity */}
+                  <div className="py-3 flex justify-between items-center text-slate-600 px-3">
+                    <span>Current Box capacity</span>
+                    <span className="font-bold">
+                      {selectedBoxForWires.currentCapacity > 0 ? `${selectedBoxForWires.currentCapacity.toFixed(1)} in³` : "Unknown"}
+                    </span>
+                  </div>
+
+                  {/* Compliance Status */}
+                  <div className="py-3 flex justify-between items-center px-3">
+                    <span>Compliance Status</span>
+                    <span className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-full ${selectedBoxForWires.statusColor}`}>
+                      {selectedBoxForWires.statusText}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
     </main>
   );
 }

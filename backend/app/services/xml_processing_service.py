@@ -23,7 +23,11 @@ def role_from_markup(markup):
     category = (markup.get("category") or "").upper()
     subject = (markup.get("subject") or "").upper()
 
-    if "CONDUIT" in category or "EMT" in subject or "O.H." in subject or "STUB" in subject:
+    # Explicitly exclude stubs and sleeves from being classified as conduits/boxes/wires
+    if "STUB" in category or "STUB" in subject or "SLEEVE" in category or "SLEEVE" in subject:
+        return "other"
+
+    if "CONDUIT" in category or "EMT" in subject or "O.H." in subject:
         return "conduit"
 
     if "PULL BOX" in category or "PULL BOX" in subject or "JBOX" in subject or "JUNCTION" in subject:
@@ -112,10 +116,14 @@ def build_item_packages(enriched_markups):
     package_map = {}
 
     for m in enriched_markups:
-        item_id = (m.get("item_id") or "").strip()
+        item_id_raw = (m.get("item_id") or "").strip()
 
-        if not item_id:
+        if not item_id_raw:
             continue
+
+        # Strip common extension suffixes like -EXT, -EXTENTION, -EXTENSION, _EXT, _EXTENTION, _EXTENSION (case-insensitive)
+        import re
+        item_id = re.sub(r'[-_](?:EXT|EXTENTION|EXTENSION)$', '', item_id_raw, flags=re.IGNORECASE)
 
         source = m.get("parsed_source") or m.get("from") or "UNKNOWN"
         if not source:
@@ -148,6 +156,7 @@ def build_item_packages(enriched_markups):
 
         package_map[package_key]["markups"].append({
             "markup_index": m.get("markup_index"),
+            "item_id": m.get("item_id"),
             "role": role,
             "subject": m.get("subject"),
             "category": m.get("category"),
@@ -1113,7 +1122,7 @@ def extract_subject_phase(subject):
         return match.group(1).upper()
 
     # 2. Look for -(A), -(B), -(C) or (A), (B), (C) phase tags
-    match = re.search(r"\b\(([ABC])\)\b|[-_]([ABC])\b", text, flags=re.IGNORECASE)
+    match = re.search(r"\(([ABC])\)|[-_]([ABC])\b", text, flags=re.IGNORECASE)
     if match:
         letter = match.group(1) or match.group(2)
         return f"{letter.upper()}+N"
@@ -1428,7 +1437,7 @@ def extract_conductor_count(subject):
     """
     import re
     text = subject or ""
-    match = re.search(r"\b\d+/(\d+)\b", text)
+    match = re.search(r"(?:^|[^0-9])\d+/(\d+)(?:[^0-9]|$)", text)
     if match:
         return int(match.group(1))
     return 1
