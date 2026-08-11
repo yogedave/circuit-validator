@@ -215,11 +215,33 @@ def build_item_packages(enriched_markups):
     return sorted(packages, key=lambda x: (x["source"], x["item_id"]))
 
 
+def is_ground_markup(markup):
+    subject = (markup.get("subject") or "").upper()
+    category = (markup.get("category") or "").upper()
+    if "GREEN" in subject or "GRD" in subject or "GROUND" in subject:
+        return True
+    import re
+    if re.search(r"\b#?\d+G\b", subject):
+        return True
+    return False
+
+
 def collect_circuits_by_role(package, roles):
     circuits = []
 
     for m in package.get("markups", []):
         if m.get("role") in roles:
+            for cg in m.get("circuit_groups") or []:
+                circuits.append(cg)
+
+    return unique_preserve_order(circuits)
+
+
+def collect_active_circuits_by_role(package, roles):
+    circuits = []
+
+    for m in package.get("markups", []):
+        if m.get("role") in roles and not is_ground_markup(m):
             for cg in m.get("circuit_groups") or []:
                 circuits.append(cg)
 
@@ -240,29 +262,33 @@ def has_subject_keyword(package, keyword):
 def check_green_present(package, conduit_circuits):
     """
     Check if a GREEN ground wire exists in the package and matches the conduit circuits.
-    Under Option A (Strict Match), at least one green ground wire's circuits
-    must be exactly identical to the conduit's circuits.
+    Returns (is_matched, green_markups, green_circuits)
     """
     green_markups = []
     for m in package.get("markups", []):
-        subject = (m.get("subject") or "").upper()
-        if "GREEN" in subject:
+        if is_ground_markup(m):
             green_markups.append(m)
 
     if not green_markups:
-        return False
+        return False, [], []
+
+    green_circuits = []
+    for gm in green_markups:
+        for cg in gm.get("circuit_groups") or []:
+            green_circuits.append(cg)
+    green_circuits = unique_preserve_order(green_circuits)
 
     # If conduit has no circuits, any green wire is accepted
     if not conduit_circuits:
-        return True
+        return True, green_markups, green_circuits
 
     sorted_conduit = sorted(conduit_circuits)
     for gm in green_markups:
         gm_circuits = gm.get("circuit_groups") or []
         if sorted(gm_circuits) == sorted_conduit:
-            return True
+            return True, green_markups, green_circuits
 
-    return False
+    return False, green_markups, green_circuits
 
 
 def get_subjects_by_role(package, roles):
@@ -285,22 +311,22 @@ def validate_package(package):
     has_mc_cable = role_counts.get("mc_cable", 0) > 0
 
     conduit_circuits = collect_circuits_by_role(package, ["conduit"])
-    wire_callout_circuits = collect_circuits_by_role(package, ["wire", "callout", "mc_cable"])
+    active_wire_callout_circuits = collect_active_circuits_by_role(package, ["wire", "callout", "mc_cable"])
     box_circuits = collect_circuits_by_role(package, ["box"])
 
-    related_material_circuits = unique_preserve_order(wire_callout_circuits + box_circuits)
+    active_related_circuits = unique_preserve_order(active_wire_callout_circuits + box_circuits)
 
     missing_from_related = [
         c for c in conduit_circuits
-        if c not in related_material_circuits
+        if c not in active_related_circuits
     ]
 
     extra_in_related = [
-        c for c in related_material_circuits
+        c for c in active_related_circuits
         if c not in conduit_circuits
     ]
 
-    green_present = check_green_present(package, conduit_circuits)
+    green_present, green_markups, green_circuits = check_green_present(package, conduit_circuits)
 
     issues = []
 
@@ -311,13 +337,20 @@ def validate_package(package):
         issues.append("Conduit has no related wire/callout/cable/box item in same ITEM-ID package")
 
     if has_conduit and missing_from_related:
-        issues.append("Exact circuit-group mismatch: some conduit circuit groups are missing from related wire/callout/box items")
+        missing_str = ", ".join(missing_from_related)
+        issues.append(f"Missing active wire/cable markup for conduit circuit(s): {missing_str}")
 
     if has_conduit and extra_in_related:
-        issues.append("Exact circuit-group mismatch: related items contain circuit groups not present in conduit")
+        extra_str = ", ".join(extra_in_related)
+        issues.append(f"Related wire/cable markups contain extra circuit(s) not in conduit: {extra_str}")
 
-    if has_conduit and not green_present:
-        issues.append("No GREEN wire/callout found in same ITEM-ID package")
+    if has_conduit and not green_markups:
+        c_str = ", ".join(conduit_circuits) if conduit_circuits else "None"
+        issues.append(f"No GREEN ground wire/callout found for conduit circuit(s): {c_str}")
+    elif has_conduit and not green_present:
+        g_str = ", ".join(green_circuits) if green_circuits else "None"
+        c_str = ", ".join(conduit_circuits) if conduit_circuits else "None"
+        issues.append(f"Ground circuit mismatch: GREEN wire has circuit(s) [{g_str}] but conduit requires [{c_str}]")
 
     to_values = package.get("to_values") or []
     only_to_none = len(to_values) == 0 or all((v or "").upper() == "NONE" for v in to_values)
@@ -363,7 +396,7 @@ def validate_package(package):
         "wire_callout_subjects": get_subjects_by_role(package, ["wire", "callout", "mc_cable"]),
         "box_subjects": get_subjects_by_role(package, ["box"]),
         "conduit_circuits": conduit_circuits,
-        "wire_callout_circuits": wire_callout_circuits,
+        "wire_callout_circuits": active_wire_callout_circuits,
         "box_circuits": box_circuits,
         "missing_from_related": missing_from_related,
         "extra_in_related": extra_in_related,
@@ -1481,6 +1514,21 @@ def apply_terminator_specification_validation(item_packages, validation_report):
                 continue
 
             subject = m.get("subject") or ""
+            subject_upper = subject.upper()
+            is_mc = (role == "mc_cable" or category == "MC CABLE" or "MC CABLE" in subject_upper)
+            is_wire = (
+                not is_mc and (
+                    role in ["wire", "callout"] or 
+                    category in ["WIRE", "CALL OUT"] or 
+                    "WIRE" in subject_upper or 
+                    "COILPAK" in subject_upper or
+                    re.search(r"#\d+", subject) is not None
+                )
+            )
+
+            if not is_mc and not is_wire:
+                continue
+
             conductors = extract_conductor_count(subject)
 
             # Rule:
@@ -1537,6 +1585,108 @@ def apply_terminator_specification_validation(item_packages, validation_report):
     return updated
 
 
+def extract_conduit_length(markup):
+    """
+    Extract conduit length in feet.
+    Priority:
+    1. rounded_length
+    2. detailed_length_ft
+    3. measurement_value
+    """
+    for field in ["rounded_length", "detailed_length_ft", "measurement_value"]:
+        val = (markup.get(field) or "").strip()
+        if val:
+            try:
+                cleaned = "".join(c for c in val if c.isdigit() or c == ".")
+                if cleaned:
+                    return float(cleaned)
+            except (ValueError, TypeError):
+                continue
+    return 0.0
+
+
+def apply_conduit_length_voltage_drop_validation(item_packages, validation_report, threshold_ft=90.0):
+    package_by_key = {
+        p.get("package_key"): p
+        for p in item_packages
+    }
+
+    updated = []
+
+    for v in validation_report:
+        package = package_by_key.get(v.get("package_key"))
+
+        if not package:
+            updated.append(v)
+            continue
+
+        conduit_markups = []
+        flagged_markups = []
+
+        for m in package.get("markups", []):
+            role = m.get("role")
+            category = (m.get("category") or "").upper().strip()
+            subject = (m.get("subject") or "").strip()
+            subject_upper = subject.upper()
+
+            # Skip stubs and sleeves
+            if "STUB" in category or "STUB" in subject_upper or "SLEEVE" in category or "SLEEVE" in subject_upper:
+                continue
+
+            is_conduit = (role == "conduit" or "CONDUIT" in category or "EMT" in subject_upper or "O.H." in subject_upper)
+            if not is_conduit:
+                continue
+
+            length_ft = extract_conduit_length(m)
+            is_flagged = length_ft > threshold_ft
+
+            info = {
+                "markup_index": m.get("markup_index"),
+                "item_id": m.get("item_id") or package.get("item_id") or "NONE",
+                "subject": subject,
+                "from": m.get("from") or package.get("source") or "NONE",
+                "to": m.get("to") or "NONE",
+                "circuit_number_raw": m.get("circuit_number_raw") or "NONE",
+                "circuit_groups": m.get("circuit_groups") or [],
+                "rounded_length": m.get("rounded_length") or "",
+                "detailed_length_ft": m.get("detailed_length_ft") or "",
+                "length_ft": length_ft,
+                "threshold_ft": threshold_ft,
+                "exceeds_threshold": is_flagged,
+                "status": "needs_voltage_drop_review" if is_flagged else "verified",
+            }
+            conduit_markups.append(info)
+            if is_flagged:
+                flagged_markups.append(info)
+
+        if flagged_markups:
+            status = "needs_voltage_drop_review"
+            issues = [
+                f"Conduit #{c['markup_index']} ('{c['item_id']}') length {c['length_ft']:.1f} ft exceeds {threshold_ft} ft threshold (Requires Voltage Drop Review)"
+                for c in flagged_markups
+            ]
+        elif conduit_markups:
+            status = "verified"
+            issues = []
+        else:
+            status = "not_applicable"
+            issues = []
+
+        v = dict(v)
+        v["voltage_drop_review"] = {
+            "status": status,
+            "threshold_ft": threshold_ft,
+            "flagged_count": len(flagged_markups),
+            "total_conduits": len(conduit_markups),
+            "flagged_conduits": flagged_markups,
+            "checked_conduits": conduit_markups,
+            "issues": issues,
+        }
+        updated.append(v)
+
+    return updated
+
+
 def process_xml_project(xml_file_path, project_id, output_root=None):
     if output_root is None:
         project_dir = PROJECTS_DIR / project_id
@@ -1556,6 +1706,7 @@ def process_xml_project(xml_file_path, project_id, output_root=None):
     validation_report = apply_duplicate_component_validation(item_packages, validation_report)
     validation_report = apply_connector_specification_validation(item_packages, validation_report)
     validation_report = apply_terminator_specification_validation(item_packages, validation_report)
+    validation_report = apply_conduit_length_voltage_drop_validation(item_packages, validation_report)
 
     summary = build_summary(enriched_markups, source_index, item_packages, validation_report)
 
@@ -1581,6 +1732,7 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
     duplicate_component_consistency_counts = {}
     connector_specification_consistency_counts = {}
     terminator_specification_consistency_counts = {}
+    voltage_drop_review_counts = {}
     role_counts = {}
     category_counts = {}
 
@@ -1609,6 +1761,9 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
         term_status = (v.get("terminator_specification_consistency") or {}).get("status", "not_checked")
         terminator_specification_consistency_counts[term_status] = terminator_specification_consistency_counts.get(term_status, 0) + 1
 
+        vd_status = (v.get("voltage_drop_review") or {}).get("status", "not_checked")
+        voltage_drop_review_counts[vd_status] = voltage_drop_review_counts.get(vd_status, 0) + 1
+
     for m in enriched_markups:
         role = role_from_markup(m)
         role_counts[role] = role_counts.get(role, 0) + 1
@@ -1625,10 +1780,10 @@ def build_summary(enriched_markups, source_index, item_packages, validation_repo
         "item_id_consistency_counts": item_id_consistency_counts,
         "subject_metadata_consistency_counts": subject_metadata_consistency_counts,
         "wire_id_sequence_consistency_counts": wire_id_sequence_consistency_counts,
-        "wire_phase_circuit_consistency_counts": wire_phase_circuit_consistency_counts,
         "duplicate_component_consistency_counts": duplicate_component_consistency_counts,
         "connector_specification_consistency_counts": connector_specification_consistency_counts,
         "terminator_specification_consistency_counts": terminator_specification_consistency_counts,
+        "voltage_drop_review_counts": voltage_drop_review_counts,
         "role_counts": role_counts,
         "category_counts": category_counts,
         "top_sources": source_index[:10],

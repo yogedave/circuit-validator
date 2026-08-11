@@ -29,6 +29,8 @@ type Summary = {
   wire_phase_circuit_consistency_counts?: Record<string, number>;
   duplicate_component_consistency_counts?: Record<string, number>;
   connector_specification_consistency_counts?: Record<string, number>;
+  terminator_specification_consistency_counts?: Record<string, number>;
+  voltage_drop_review_counts?: Record<string, number>;
   role_counts: Record<string, number>;
   category_counts: Record<string, number>;
 };
@@ -172,6 +174,32 @@ type TerminatorSpecificationConsistency = {
   checked_markups: TerminatorCheckedMarkup[];
 };
 
+type VoltageDropConduit = {
+  markup_index: number;
+  item_id: string;
+  subject: string;
+  from: string;
+  to: string;
+  circuit_number_raw: string;
+  circuit_groups: string[];
+  rounded_length: string;
+  detailed_length_ft: string;
+  length_ft: number;
+  threshold_ft: number;
+  exceeds_threshold: boolean;
+  status: string;
+};
+
+type VoltageDropReview = {
+  status: string;
+  threshold_ft: number;
+  flagged_count: number;
+  total_conduits: number;
+  flagged_conduits: VoltageDropConduit[];
+  checked_conduits: VoltageDropConduit[];
+  issues: string[];
+};
+
 type PackageValidation = {
   package_key: string;
   source: string;
@@ -199,6 +227,7 @@ type PackageValidation = {
   duplicate_component_consistency?: DuplicateComponentConsistency;
   connector_specification_consistency?: ConnectorSpecificationConsistency;
   terminator_specification_consistency?: TerminatorSpecificationConsistency;
+  voltage_drop_review?: VoltageDropReview;
 };
 
 type Markup = {
@@ -465,6 +494,14 @@ export default function Home() {
     [allPackages]
   );
 
+  const voltageDropIssues = useMemo(
+    () =>
+      allPackages.filter(
+        (p) => p.voltage_drop_review?.status === "needs_voltage_drop_review"
+      ),
+    [allPackages]
+  );
+
   const cleanPackages = useMemo(
     () =>
       allPackages.filter(
@@ -477,7 +514,8 @@ export default function Home() {
           p.wire_phase_circuit_consistency?.status !== "needs_review" &&
           p.duplicate_component_consistency?.status !== "needs_review" &&
           p.connector_specification_consistency?.status !== "needs_review" &&
-          p.terminator_specification_consistency?.status !== "needs_review"
+          p.terminator_specification_consistency?.status !== "needs_review" &&
+          p.voltage_drop_review?.status !== "needs_voltage_drop_review"
       ),
     [allPackages]
   );
@@ -925,6 +963,11 @@ export default function Home() {
 
             <TerminatorSpecificationReviewTable
               rows={terminatorSpecificationIssues}
+              onOpen={openPackageDetail}
+            />
+
+            <VoltageDropReviewTable
+              rows={voltageDropIssues}
               onOpen={openPackageDetail}
             />
 
@@ -1917,6 +1960,125 @@ function TerminatorSpecificationReviewTable({
   );
 }
 
+function VoltageDropReviewTable({
+  rows,
+  onOpen,
+}: {
+  rows: PackageValidation[];
+  onOpen: (packageKey: string) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+
+  const totalFlaggedConduits = useMemo(() => {
+    return rows.reduce((acc, row) => {
+      const flagged = row.voltage_drop_review?.flagged_conduits || [];
+      return acc + flagged.length;
+    }, 0);
+  }, [rows]);
+
+  return (
+    <section className="mb-6 rounded-xl border border-amber-200 bg-white shadow-sm overflow-hidden">
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="w-full flex items-center justify-between p-5 text-left hover:bg-amber-50/40 transition-colors focus:outline-none"
+      >
+        <div>
+          <h2 className="text-lg font-semibold flex items-center gap-2 text-slate-900">
+            <span>⚡ Voltage Drop Review (Conduits &gt; 90 ft)</span>
+            {totalFlaggedConduits > 0 ? (
+              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900 border border-amber-300">
+                {totalFlaggedConduits} {totalFlaggedConduits === 1 ? "conduit flagged" : "conduits flagged"}
+              </span>
+            ) : (
+              <span className="rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-semibold text-green-800">
+                All Under 90 ft
+              </span>
+            )}
+          </h2>
+          <p className="mt-1 text-sm text-slate-500">
+            Flags all conduits with length exceeding 90 ft for manual electrical voltage drop calculation and wire sizing verification.
+          </p>
+        </div>
+        <span className="text-slate-400 text-lg">
+          {isOpen ? "▲" : "▼"}
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className="border-t border-amber-200 p-5 bg-amber-50/20">
+          {rows.length === 0 ? (
+            <div className="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-700">
+              No conduits found exceeding the 90 ft voltage drop review threshold.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                    <th className="p-3">Package</th>
+                    <th className="p-3">Conduit Subject</th>
+                    <th className="p-3">From</th>
+                    <th className="p-3">To</th>
+                    <th className="p-3">Circuits</th>
+                    <th className="p-3 text-center">Measured Length</th>
+                    <th className="p-3 text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.flatMap((row) => {
+                    const flagged = row.voltage_drop_review?.flagged_conduits || [];
+                    return flagged.map((conduit, idx) => (
+                      <tr
+                        key={`${row.package_key}-${conduit.markup_index || idx}`}
+                        className="border-b align-top hover:bg-slate-50/80 transition-colors"
+                      >
+                        <td className="p-3">
+                          <button
+                            onClick={() => onOpen(row.package_key)}
+                            className="text-left font-semibold text-blue-700 hover:underline"
+                          >
+                            {row.package_key}
+                          </button>
+                          <div className="text-xs text-slate-500">
+                            Item ID: <span className="font-mono font-bold text-slate-700">{conduit.item_id}</span>
+                          </div>
+                        </td>
+                        <td className="p-3 font-semibold text-slate-800">
+                          {conduit.subject}
+                        </td>
+                        <td className="p-3 font-mono text-xs text-slate-700">
+                          {conduit.from || "—"}
+                        </td>
+                        <td className="p-3 font-mono text-xs text-slate-700">
+                          {conduit.to || "—"}
+                        </td>
+                        <td className="p-3 font-mono text-xs text-indigo-700 font-semibold">
+                          {conduit.circuit_number_raw || "—"}
+                        </td>
+                        <td className="p-3 text-center">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                            ⚡ {conduit.length_ft.toFixed(1)} ft
+                          </span>
+                          <div className="text-[10px] text-slate-400 mt-0.5">&gt; 90 ft threshold</div>
+                        </td>
+                        <td className="p-3 text-center">
+                          <span className="inline-block px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                            Requires Voltage Drop Review
+                          </span>
+                        </td>
+                      </tr>
+                    ));
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function PackageTable({
   title,
   description,
@@ -2231,6 +2393,8 @@ function PackageDetailPanel({
 
       <TerminatorSpecificationConsistencyDetail consistency={validation.terminator_specification_consistency} />
 
+      <VoltageDropReviewDetail review={validation.voltage_drop_review} />
+
       <MarkupTable title="Conduit Markups" rows={conduitMarkups} />
       <MarkupTable title="Wire / Callout / MC Cable Markups" rows={wireMarkups} />
       <MarkupTable title="Box Markups" rows={boxMarkups} />
@@ -2491,6 +2655,100 @@ function TerminatorSpecificationConsistencyDetail({
                   <td className="p-2 text-center font-bold font-mono text-indigo-700">{m.expected}</td>
                   <td className="p-2 text-red-700 font-semibold">
                     <ListText items={m.issues || []} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function VoltageDropReviewDetail({
+  review,
+}: {
+  review?: VoltageDropReview;
+}) {
+  if (!review || review.status === "not_applicable") {
+    return null;
+  }
+
+  const hasIssue = review.status === "needs_voltage_drop_review";
+
+  return (
+    <div className="mb-5 rounded-lg border border-amber-200 bg-amber-50/20 p-4">
+      <h3 className="mb-3 font-semibold flex items-center gap-2 text-slate-900">
+        <span>⚡ Conduit Length &amp; Voltage Drop Review</span>
+        {hasIssue ? (
+          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900 border border-amber-300">
+            &gt; 90 ft Threshold Exceeded
+          </span>
+        ) : (
+          <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-semibold text-green-800">
+            Under 90 ft
+          </span>
+        )}
+      </h3>
+
+      <div className="mb-4 grid gap-4 md:grid-cols-4">
+        <EvidenceBlock
+          title="Status"
+          items={[review.status]}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Flagged Conduits"
+          items={[`${review.flagged_count || 0} of ${review.total_conduits || 0}`]}
+          danger={hasIssue}
+        />
+        <EvidenceBlock
+          title="Review Threshold"
+          items={[`${review.threshold_ft || 90} ft`]}
+        />
+        <EvidenceBlock
+          title="Issues"
+          items={review.issues}
+          danger={hasIssue}
+        />
+      </div>
+
+      {review.checked_conduits && review.checked_conduits.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b bg-slate-50 uppercase tracking-wide text-slate-500">
+                <th className="p-2">Conduit Subject</th>
+                <th className="p-2">From</th>
+                <th className="p-2">To</th>
+                <th className="p-2">Circuits</th>
+                <th className="p-2 text-center">Length (ft)</th>
+                <th className="p-2 text-center">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {review.checked_conduits.map((c, idx) => (
+                <tr key={idx} className="border-b align-top">
+                  <td className="p-2 font-semibold text-slate-700">{c.subject}</td>
+                  <td className="p-2 font-mono">{c.from || "—"}</td>
+                  <td className="p-2 font-mono">{c.to || "—"}</td>
+                  <td className="p-2 font-mono text-indigo-700">{c.circuit_number_raw || "—"}</td>
+                  <td className="p-2 text-center font-bold">
+                    <span className={c.exceeds_threshold ? "text-amber-800 font-bold bg-amber-100 px-2 py-0.5 rounded border border-amber-300" : "text-slate-700"}>
+                      {c.length_ft.toFixed(1)} ft
+                    </span>
+                  </td>
+                  <td className="p-2 text-center">
+                    {c.exceeds_threshold ? (
+                      <span className="text-amber-900 font-bold text-[10px] bg-amber-100 px-2 py-0.5 rounded-full border border-amber-300">
+                        ⚡ Check Voltage Drop
+                      </span>
+                    ) : (
+                      <span className="text-green-700 text-[10px] bg-green-50 px-2 py-0.5 rounded-full border border-green-200">
+                        Pass (&le; 90 ft)
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}
