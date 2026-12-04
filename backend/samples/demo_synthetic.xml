@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Invented sample for a public walkthrough. No client names or drawing data. -->
+<Markups>
+  <Markup>
+    <Subject>3/4 EMT conduit</Subject>
+    <CATEGORY>CONDUIT</CATEGORY>
+    <ITEM-ID>DEMO-001</ITEM-ID>
+    <FROM>DEMO-PANEL</FROM>
+    <TO>DEMO-ROOM-A</TO>
+    <CIRCUIT_NUMBER>(2,4,6)N</CIRCUIT_NUMBER>
+    <CONNECTORS>2</CONNECTORS>
+  </Markup>
+  <Markup>
+    <Subject>3/4 EMT conduit</Subject>
+    <CATEGORY>CONDUIT</CATEGORY>
+    <ITEM-ID>DEMO-001</ITEM-ID>
+    <FROM>DEMO-PANEL</FROM>
+    <TO>DEMO-ROOM-A</TO>
+    <CIRCUIT_NUMBER>(2,4,6)N</CIRCUIT_NUMBER>
+    <CONNECTORS>2</CONNECTORS>
+  </Markup>
+  <Markup>
+    <Subject>Black wire</Subject>
+    <CATEGORY>WIRE</CATEGORY>
+    <ITEM-ID>DEMO-001</ITEM-ID>
+    <FROM>DEMO-PANEL</FROM>
+    <TO>DEMO-ROOM-A</TO>
+    <CIRCUIT_NUMBER>(2,4,6)N</CIRCUIT_NUMBER>
+  </Markup>
+</Markups>
