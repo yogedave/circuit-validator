@@ -3,7 +3,7 @@ from pathlib import Path
 from app.parser.xml_parser import parse_markup_xml
 
 
-XML_FILE = "samples/sample1.xml"
+XML_FILE = "samples/demo_synthetic.xml"
 OUTPUT_FILE = "outputs/reports/parsed_markups.json"
 
 
